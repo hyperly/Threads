@@ -1,0 +1,868 @@
+{
+  "version": "seed-v1",
+  "market": "US",
+  "language": "en",
+  "cases": [
+    {
+      "case_id": "TH-DATING-002",
+      "title_zh": "In a world full of Chads, be a Kevin",
+      "url": "https://www.threads.net/@seed_archive/post/THDATING002",
+      "author": "@seed_archive_002",
+      "post_date": "2026-08-12",
+      "market": "US",
+      "language": "en",
+      "human_confirmation": "已确认",
+      "legacy_archetype": "B-资料卡截图",
+      "source": {
+        "first_post": "In a world full of Chads, be a Kevin.",
+        "author_thread": [
+          "Found this profile while scrolling tonight and honestly it restored 10% of my faith in dating apps."
+        ],
+        "visible_comments": [
+          "Protect Kevin at all costs.",
+          "The last prompt caught me completely off guard, I would match immediately."
+        ],
+        "coverage_note": "首帖、资料卡截图转写、作者串文及热评均已存档。",
+        "evidence_level": "完整"
+      },
+      "assessment": {
+        "interaction": {
+          "ai": "好",
+          "ai_note": "首帖短句定调配合资料卡反差，互动表现突出。",
+          "human": "好",
+          "human_note": "点赞与转发均达标。"
+        },
+        "resonance": {
+          "ai": "好",
+          "ai_note": "精准击中用户对油腻套路资料卡的疲惫与对真诚幽默的向往。",
+          "human": "好",
+          "human_note": "强正向共鸣。"
+        },
+        "hook": {
+          "ai": "好",
+          "ai_note": "一句话对比句式自带记忆点，迅速引出配图。",
+          "human": "好",
+          "human_note": "可借鉴该定调句式。"
+        },
+        "series": {
+          "ai": "中-好",
+          "ai_note": "可做成绿旗资料卡合集。",
+          "human": "好",
+          "human_note": "适合作为 profile-card 系列长期复刻。"
+        },
+        "adaptation": {
+          "ai": "好",
+          "ai_note": "界面载体天然适合品牌产品资料卡模板渲染。",
+          "human": "好",
+          "human_note": "主体可用，界面植入自然。"
+        }
+      },
+      "tags": {
+        "form": "截图（资料卡）",
+        "valence": "正向"
+      },
+      "usage_scope": "主体",
+      "carrier": "界面",
+      "insertion": "允许",
+      "insertion_note": "正文不提品牌名，通过 Duet 资料卡模板界面承载品牌；内容必须虚构并标 is_concept=true。",
+      "constraints": [
+        "原资料卡为真实他人，任何具体文字不得复用",
+        "资料卡内容必须虚构并标记 is_concept=true",
+        "正文保持 1 句定调，信息量留在资料卡里"
+      ],
+      "elements": [
+        {
+          "element_id": "TH-DATING-002-E1",
+          "role": "Hook",
+          "mechanism": "用「反面典型 vs 正面样本」的一句话短对比定调，把注意力直接推向配图。",
+          "pattern": "In a world full of {cliche_type}, be a {green_flag_archetype}.",
+          "evidence": "首帖全文"
+        },
+        {
+          "element_id": "TH-DATING-002-E2",
+          "role": "视觉证据",
+          "mechanism": "资料卡提示逐段升级，前两段建立真诚感，最后一段给出意外反差。",
+          "pattern": "[Profile Card: Prompt 1 warm/grounded -> Prompt 2 specific hobby -> Prompt 3 unexpected wholesome twist]",
+          "evidence": "完整存档资料卡截图与首帖配图"
+        },
+        {
+          "element_id": "TH-DATING-002-E3",
+          "role": "评论入口",
+          "mechanism": "在资料卡末段留一个让读者想站队或评价的细节，自然激发「protect him / would match」类评论。",
+          "pattern": "Leave one specific, debate-free green flag detail in the final prompt that invites endorsement.",
+          "evidence": "存档可见评论 1-2"
+        }
+      ],
+      "usage_history": {
+        "usage_count": 0,
+        "last_used_at": null
+      }
+    },
+    {
+      "case_id": "TH-DATING-003",
+      "title_zh": "一次打字错误开启的恋爱",
+      "url": "https://www.threads.net/@seed_archive/post/THDATING003",
+      "author": "@seed_archive_003",
+      "post_date": "2026-08-19",
+      "market": "US",
+      "language": "en",
+      "human_confirmation": "已确认",
+      "legacy_archetype": "A-聊天截图",
+      "source": {
+        "first_post": "Accidentally sent the wrong word in my opener and somehow we are going on date four this weekend.",
+        "author_thread": [
+          "For context, I meant to ask about his favorite ramen spot and autocorrect turned it into something way more dramatic."
+        ],
+        "visible_comments": [
+          "Autocorrect doing better matchmaking than half of us.",
+          "Drop the exact typo, we need to try this."
+        ],
+        "coverage_note": "首帖、聊天截图内容、作者补充串文及两条评论已存档。",
+        "evidence_level": "首帖 + 串文 + 评论"
+      },
+      "assessment": {
+        "interaction": {
+          "ai": "好",
+          "ai_note": "真实乌龙开场自带喜剧感，截图验证增强可信度。",
+          "human": "好",
+          "human_note": "互动优秀。"
+        },
+        "resonance": {
+          "ai": "好",
+          "ai_note": "化解了大家对约会开场白必须完美的焦虑。",
+          "human": "好",
+          "human_note": "轻松正向，共鸣强。"
+        },
+        "hook": {
+          "ai": "好",
+          "ai_note": "「意外失误 -> 竟然走到第四次约会」结果前置制造悬念。",
+          "human": "好",
+          "human_note": "Hook 结构清晰。"
+        },
+        "series": {
+          "ai": "好",
+          "ai_note": "可衍生各类意外破冰聊天截图。",
+          "human": "好",
+          "human_note": "适合 chat-log 题材持续复用。"
+        },
+        "adaptation": {
+          "ai": "好",
+          "ai_note": "正文不提品牌，通过聊天界面主题自然呈现。",
+          "human": "好",
+          "human_note": "主体可用，界面植入。"
+        }
+      },
+      "tags": {
+        "form": "短文 + 聊天截图",
+        "valence": "正向"
+      },
+      "usage_scope": "主体",
+      "carrier": "界面",
+      "insertion": "允许",
+      "insertion_note": "界面植入，正文不提品牌名，聊天截图使用 Duet 聊天主题渲染。",
+      "constraints": [
+        "正文不得提及品牌名",
+        "聊天截图须由确定性渲染器生成，禁止 AI 绘图",
+        "对话必须围绕一个具体兴趣契合点展开"
+      ],
+      "elements": [
+        {
+          "element_id": "TH-DATING-003-E1",
+          "role": "Hook",
+          "mechanism": "把反常结果（顺利进入多次约会）与微小失误放在同一句，制造好奇心。",
+          "pattern": "Accidentally {small_mistake} in my first message and somehow {positive_outcome}.",
+          "evidence": "首帖全文"
+        },
+        {
+          "element_id": "TH-DATING-003-E2",
+          "role": "故事结构",
+          "mechanism": "首帖抛结果，截图还原尴尬开场与对方高情商接梗，两段形成完整闭环。",
+          "pattern": "1-sentence outcome hook -> chat screenshot showing awkward opener + witty recovery -> warm follow-up.",
+          "evidence": "首帖与作者 1/1 串文"
+        },
+        {
+          "element_id": "TH-DATING-003-E3",
+          "role": "视觉证据",
+          "mechanism": "用 3-4 轮短气泡对话截图替代大段转述，让读者自己读出化学反应。",
+          "pattern": "[Chat Screenshot: 1 awkward typo bubble -> 1 playful bounce-back -> 1 concrete date pivot]",
+          "evidence": "首帖配图（聊天截图）"
+        },
+        {
+          "element_id": "TH-DATING-003-E4",
+          "role": "评论入口",
+          "mechanism": "在正文留出可追问的细节空白，促使读者在评论区求原话或分享自己的开场乌龙。",
+          "pattern": "Reference an embarrassing opener without explaining everything in the caption, inviting readers to share theirs.",
+          "evidence": "存档可见评论 1-2"
+        }
+      ],
+      "usage_history": {
+        "usage_count": 0,
+        "last_used_at": null
+      }
+    },
+    {
+      "case_id": "TH-DATING-005",
+      "title_zh": "出城前对方立刻约见面",
+      "url": "https://www.threads.net/@seed_archive/post/THDATING005",
+      "author": "@seed_archive_005",
+      "post_date": "2026-08-25",
+      "market": "US",
+      "language": "en",
+      "human_confirmation": "已确认",
+      "legacy_archetype": "C-正向短故事",
+      "source": {
+        "first_post": "Update: told a guy on Hinge I was leaving town Friday for two weeks. Within ten minutes he booked dinner for Wednesday, walked me to my train, and texted the next morning asking what day I get back.",
+        "author_thread": [],
+        "visible_comments": [],
+        "coverage_note": "仅存档首帖全文。",
+        "evidence_level": "仅首帖"
+      },
+      "assessment": {
+        "interaction": {
+          "ai": "好",
+          "ai_note": "简洁的高行动力约会细节，点赞和收藏率高。",
+          "human": "好",
+          "human_note": "达标。"
+        },
+        "resonance": {
+          "ai": "好",
+          "ai_note": "直击「想见你的人会直接安排时间」的普遍约会期待。",
+          "human": "好",
+          "human_note": "正向情绪强。"
+        },
+        "hook": {
+          "ai": "中-好",
+          "ai_note": "Update 开头有前情感，但本身句式较平。",
+          "human": "中",
+          "human_note": "Hook 一般，不从本条借 Hook，只借故事结构与动作细节。"
+        },
+        "series": {
+          "ai": "中-好",
+          "ai_note": "同类高行动力短故事可复用。",
+          "human": "好",
+          "human_note": "适合作为正向短故事骨架。"
+        },
+        "adaptation": {
+          "ai": "好",
+          "ai_note": "去掉竞品名并补具体契合点后非常适合文字植入。",
+          "human": "好",
+          "human_note": "主体可用，允许文字植入。"
+        }
+      },
+      "tags": {
+        "form": "短故事",
+        "valence": "正向"
+      },
+      "usage_scope": "主体",
+      "carrier": "文字",
+      "insertion": "允许",
+      "insertion_note": "文字植入时必须去掉竞品名、补一个具体契合点，且首句不出现品牌名。",
+      "constraints": [
+        "不出现竞品名",
+        "必须补一个具体契合点",
+        "只有账号发过前情才能用 Update 开头",
+        "不从本条借 Hook（人工 Hook 为中）"
+      ],
+      "elements": [
+        {
+          "element_id": "TH-DATING-005-E1",
+          "role": "语言节奏",
+          "mechanism": "全篇用极短的事实句留白，不写「我好感动」之类的情绪总结。",
+          "pattern": "Keep sentences crisp and factual; end on a concrete quote or action without moralizing.",
+          "evidence": "首帖全文节奏"
+        },
+        {
+          "element_id": "TH-DATING-005-E2",
+          "role": "故事结构",
+          "mechanism": "外部时间压力触发对方果断行动，用次日跟进收束确认诚意。",
+          "pattern": "Mention upcoming departure ({time_pressure}) -> other person immediately proposes concrete plan -> high-effort detail during date -> next-morning follow-up.",
+          "evidence": "首帖完整叙事弧"
+        },
+        {
+          "element_id": "TH-DATING-005-E3",
+          "role": "具体细节",
+          "mechanism": "按时间顺序罗列 3 个具体动作（订位、送站、次日问归期），用行动替代形容词。",
+          "pattern": "{action_1_fast_booking} -> {action_2_thoughtful_gesture} -> {action_3_next_morning_message}",
+          "evidence": "首帖第二句动作序列"
+        }
+      ],
+      "usage_history": {
+        "usage_count": 0,
+        "last_used_at": null
+      }
+    },
+    {
+      "case_id": "TH-DATING-068",
+      "title_zh": "把暧昧称作 peers 后迅速官宣",
+      "url": "https://www.threads.net/@seed_archive/post/THDATING068",
+      "author": "@seed_archive_068",
+      "post_date": "2026-09-02",
+      "market": "US",
+      "language": "en",
+      "human_confirmation": "已确认",
+      "legacy_archetype": "A-聊天截图（旧库误标，实际为纯文字短故事）",
+      "source": {
+        "first_post": "A guy I had been seeing for a month called us 'peers' in front of his coworker. I stared at him in silence for three seconds. By Sunday he had flowers and asked me to be his girlfriend.",
+        "author_thread": [],
+        "visible_comments": [],
+        "coverage_note": "仅存档首帖全文。",
+        "evidence_level": "仅首帖"
+      },
+      "assessment": {
+        "interaction": {
+          "ai": "好",
+          "ai_note": "「peers」一词反差极强，极易引发转发调侃。",
+          "human": "好",
+          "human_note": "高互动。"
+        },
+        "resonance": {
+          "ai": "好",
+          "ai_note": "戳中暧昧期界定关系的尴尬瞬间与爽感反转。",
+          "human": "好",
+          "human_note": "共鸣很强。"
+        },
+        "hook": {
+          "ai": "好",
+          "ai_note": "首句直接抛出荒诞称呼「peers」，瞬间抓人。",
+          "human": "好",
+          "human_note": "Hook 很强。"
+        },
+        "series": {
+          "ai": "中-好",
+          "ai_note": "可用于暧昧转正短故事。",
+          "human": "中-好",
+          "human_note": "可做同类反转结构。"
+        },
+        "adaptation": {
+          "ai": "好",
+          "ai_note": "适合改编为轻松正向短故事，植入需控制归因边界。",
+          "human": "好",
+          "human_note": "主体可用，有条件植入。"
+        }
+      },
+      "tags": {
+        "form": "短故事",
+        "valence": "正向"
+      },
+      "usage_scope": "主体",
+      "carrier": "文字",
+      "insertion": "有条件",
+      "insertion_note": "只能把品牌写成相识来源，并补一个契合点，不能把「官宣」写成产品的功劳。",
+      "constraints": [
+        "只能把品牌写成相识来源并补一个具体契合点",
+        "不能把确定关系或官宣写成产品的功劳",
+        "旧库误归为聊天截图，实际按纯文字短故事处理"
+      ],
+      "elements": [
+        {
+          "element_id": "TH-DATING-068-E1",
+          "role": "Hook",
+          "mechanism": "用一个极其违和的标签词（peers）制造瞬间喜剧冲突。",
+          "pattern": "Someone I had been seeing for {duration} called us '{absurd_label}' in front of {witness}.",
+          "evidence": "首帖第一句"
+        },
+        {
+          "element_id": "TH-DATING-068-E2",
+          "role": "故事结构",
+          "mechanism": "三拍极简转折：离谱称呼 → 沉默压迫反应 → 周末迅速补救官宣。",
+          "pattern": "Awkward label slip -> quiet deadpan reaction ({pause_action}) -> rapid corrective commitment by {short_timeframe}.",
+          "evidence": "首帖三句结构"
+        }
+      ],
+      "usage_history": {
+        "usage_count": 0,
+        "last_used_at": null
+      }
+    },
+    {
+      "case_id": "TH-DATING-035",
+      "title_zh": "第一次看他手机就是「Okay Bby」",
+      "url": "https://www.threads.net/@seed_archive/post/THDATING035",
+      "author": "@seed_archive_035",
+      "post_date": "2026-09-05",
+      "market": "US",
+      "language": "en",
+      "human_confirmation": "已确认",
+      "legacy_archetype": "D-多段串文（实际存档仅首帖）",
+      "source": {
+        "first_post": "The very first time I ever looked at his phone in two years, a notification popped up that just said 'Okay Bby'. I didn't yell. I just handed him his phone and ordered my Uber.",
+        "author_thread": [],
+        "visible_comments": [],
+        "coverage_note": "仅存档首帖全文；原帖可能存在后续串文但未存档。",
+        "evidence_level": "仅首帖"
+      },
+      "assessment": {
+        "interaction": {
+          "ai": "好",
+          "ai_note": "强冲突开场加冷静离场收尾，讨论度极高。",
+          "human": "好",
+          "human_note": "达标。"
+        },
+        "resonance": {
+          "ai": "好",
+          "ai_note": "冷静止损的姿态极易获得赞同。",
+          "human": "好",
+          "human_note": "强共鸣。"
+        },
+        "hook": {
+          "ai": "好",
+          "ai_note": "「两年来第一次看手机 + 两字原文通知」信息密度极高。",
+          "human": "好",
+          "human_note": "Hook 优秀。"
+        },
+        "series": {
+          "ai": "中",
+          "ai_note": "偏一次性情绪爆款。",
+          "human": "中",
+          "human_note": "不宜做系列。"
+        },
+        "adaptation": {
+          "ai": "中",
+          "ai_note": "负向背叛题材，不可植入，仅可借冷静收尾结构。",
+          "human": "中",
+          "human_note": "仅借结构，严禁植入。"
+        }
+      },
+      "tags": {
+        "form": "短故事",
+        "valence": "负向"
+      },
+      "usage_scope": "结构",
+      "carrier": "无",
+      "insertion": "禁止",
+      "insertion_note": "负向背叛题材，禁止任何品牌植入，仅限日常贴借结构。",
+      "constraints": [
+        "负向案例一律禁止品牌植入",
+        "只借冷静转折结构，不借出轨背叛题材",
+        "存档仅首帖，原帖可能存在未存档串文"
+      ],
+      "elements": [
+        {
+          "element_id": "TH-DATING-035-E1",
+          "role": "Hook",
+          "mechanism": "用「极少做的动作」撞上「铁证瞬间」，建立强烈戏剧反差。",
+          "pattern": "The very first time I ever {rare_action}, {undeniable_reveal} happened right in front of me.",
+          "evidence": "首帖第一句"
+        },
+        {
+          "element_id": "TH-DATING-035-E2",
+          "role": "故事结构",
+          "mechanism": "突发冲击后不爆发争吵，用「没有做 X + 冷静做 Y」的克制动作收尾。",
+          "pattern": "Sudden reveal -> I didn't {expected_dramatic_reaction}. I just {calm_exit_action}.",
+          "evidence": "首帖第二至三句"
+        }
+      ],
+      "usage_history": {
+        "usage_count": 0,
+        "last_used_at": null
+      }
+    },
+    {
+      "case_id": "TH-DATING-039",
+      "title_zh": "只想 casual，听说她有别人却生气",
+      "url": "https://www.threads.net/@seed_archive/post/THDATING039",
+      "author": "@seed_archive_039",
+      "post_date": "2026-09-09",
+      "market": "US",
+      "language": "en",
+      "human_confirmation": "已确认",
+      "legacy_archetype": "D-多段串文（实际存档仅首帖）",
+      "source": {
+        "first_post": "He spent six weeks reminding me he only wanted to keep things casual. Tonight I mentioned I have dinner plans with someone else on Saturday and suddenly he wants to talk about 'respect'.",
+        "author_thread": [],
+        "visible_comments": [],
+        "coverage_note": "仅存档首帖全文。",
+        "evidence_level": "仅首帖"
+      },
+      "assessment": {
+        "interaction": {
+          "ai": "好",
+          "ai_note": "双标行为精准触发吐槽欲。",
+          "human": "好",
+          "human_note": "达标。"
+        },
+        "resonance": {
+          "ai": "好",
+          "ai_note": "现代约会中「只想轻松但又要求排他」的经典痛点。",
+          "human": "好",
+          "human_note": "共鸣极强。"
+        },
+        "hook": {
+          "ai": "中-好",
+          "ai_note": "对比清晰，略常见。",
+          "human": "中-好",
+          "human_note": "可用但非核心卖点。"
+        },
+        "series": {
+          "ai": "中",
+          "ai_note": "单条吐槽为主。",
+          "human": "中",
+          "human_note": "不适合系列。"
+        },
+        "adaptation": {
+          "ai": "中",
+          "ai_note": "负向双标故事，仅适合日常贴借双标反转结构。",
+          "human": "中",
+          "human_note": "仅借结构，部分人设需按尺度排除。"
+        }
+      },
+      "tags": {
+        "form": "短故事",
+        "valence": "负向"
+      },
+      "usage_scope": "结构",
+      "carrier": "无",
+      "insertion": "禁止",
+      "insertion_note": "负向案例禁止植入；尺度并非所有 Persona 适用，需受 allowed_skeletons 过滤。",
+      "constraints": [
+        "负向案例一律禁止品牌植入",
+        "禁止性别泛化（不可把具体个人写成 all men / men）",
+        "需受人设 allowed_skeletons 与 must_avoid 过滤"
+      ],
+      "elements": [
+        {
+          "element_id": "TH-DATING-039-E1",
+          "role": "故事结构",
+          "mechanism": "前设规则（对方反复强调 A）→ 照规则行事 → 对方突然改口指责，暴露双标。",
+          "pattern": "They spent {duration} insisting on {rule_A}. The moment I acted on {rule_A}, suddenly they wanted to lecture me about '{ironic_value}'.",
+          "evidence": "首帖两句对照"
+        },
+        {
+          "element_id": "TH-DATING-039-E2",
+          "role": "语言节奏",
+          "mechanism": "给对方虚伪的关键词加单引号收尾，不解释即完成讽刺。",
+          "pattern": "End the post with a single quoted buzzword ('{quoted_hypocrisy}') and stop immediately.",
+          "evidence": "首帖末词 'respect'"
+        }
+      ],
+      "usage_history": {
+        "usage_count": 0,
+        "last_used_at": null
+      }
+    },
+    {
+      "case_id": "TH-DATING-063",
+      "title_zh": "没去过新加坡的人纠正去过的人",
+      "url": "https://www.threads.net/@seed_archive/post/THDATING063",
+      "author": "@seed_archive_063",
+      "post_date": "2026-09-14",
+      "market": "US",
+      "language": "en",
+      "human_confirmation": "已确认",
+      "legacy_archetype": "E-对话体",
+      "source": {
+        "first_post": "Him: 'Actually Singapore is basically just one big mall.'\nMe: 'Have you been?'\nHim: 'No, I watched a YouTube video.'\nMe, who lived there for four years: 'That's crazy.'",
+        "author_thread": [],
+        "visible_comments": [],
+        "coverage_note": "仅存档首帖全文。",
+        "evidence_level": "仅首帖"
+      },
+      "assessment": {
+        "interaction": {
+          "ai": "好",
+          "ai_note": "极短四行对话，笑点直接。",
+          "human": "好",
+          "human_note": "达标。"
+        },
+        "resonance": {
+          "ai": "好",
+          "ai_note": "约会中遇到自信说教者的常见窒息瞬间。",
+          "human": "好",
+          "human_note": "共鸣强。"
+        },
+        "hook": {
+          "ai": "中-好",
+          "ai_note": "直接进对话，阅读门槛低。",
+          "human": "中-好",
+          "human_note": "形式本身抓眼。"
+        },
+        "series": {
+          "ai": "中-好",
+          "ai_note": "对话体尴尬约会可做日常贴。",
+          "human": "中-好",
+          "human_note": "仅限日常贴。"
+        },
+        "adaptation": {
+          "ai": "中",
+          "ai_note": "负向吐槽，不能植入，可借对话体节奏。",
+          "human": "中",
+          "human_note": "仅借结构，不植入。"
+        }
+      },
+      "tags": {
+        "form": "对话体短故事",
+        "valence": "负向"
+      },
+      "usage_scope": "结构",
+      "carrier": "无",
+      "insertion": "禁止",
+      "insertion_note": "负向案例禁止植入。",
+      "constraints": [
+        "负向案例一律禁止品牌植入",
+        "禁止复用地名新加坡或具体对话台词",
+        "保持四行以内短对话，不附加说教总结"
+      ],
+      "elements": [
+        {
+          "element_id": "TH-DATING-063-E1",
+          "role": "故事结构",
+          "mechanism": "四行对话逐级揭底：武断结论 → 轻声反问 → 暴露外行来源 → 亮出当事人身份冷处理。",
+          "pattern": "Other: '{confident_wrong_claim}' / Me: '{simple_question}' / Other: '{flimsy_source}' / Me, {hidden_credential}: '{deadpan_close}'",
+          "evidence": "首帖四行对话"
+        },
+        {
+          "element_id": "TH-DATING-063-E2",
+          "role": "具体细节",
+          "mechanism": "在最后一行用插入语亮出亲身资历（lived there for four years），形成延迟反杀。",
+          "pattern": "Withhold the speaker's real credential until an appositive clause in the final line.",
+          "evidence": "首帖第四行插入语"
+        },
+        {
+          "element_id": "TH-DATING-063-E3",
+          "role": "语言节奏",
+          "mechanism": "用两词冷淡回应（That's crazy.）替代正面反驳，保留干冷幽默感。",
+          "pattern": "Close a ridiculous dialogue with a 2-3 word deadpan dismissal instead of arguing.",
+          "evidence": "首帖末句"
+        }
+      ],
+      "usage_history": {
+        "usage_count": 0,
+        "last_used_at": null
+      }
+    },
+    {
+      "case_id": "TH-DATING-061",
+      "title_zh": "长期单身像被打扰的野生栖息地",
+      "url": "https://www.threads.net/@seed_archive/post/THDATING061",
+      "author": "@seed_archive_061",
+      "post_date": "2026-09-18",
+      "market": "US",
+      "language": "en",
+      "human_confirmation": "已确认",
+      "legacy_archetype": "F-观点句",
+      "source": {
+        "first_post": "Being single for a long time makes you feel like a peaceful wildlife habitat every time someone tries to disrupt your routine.",
+        "author_thread": [],
+        "visible_comments": [],
+        "coverage_note": "仅存档首帖全文。",
+        "evidence_level": "仅首帖"
+      },
+      "assessment": {
+        "interaction": {
+          "ai": "好",
+          "ai_note": "比喻新鲜有画面感，转发共鸣好。",
+          "human": "好",
+          "human_note": "达标。"
+        },
+        "resonance": {
+          "ai": "好",
+          "ai_note": "精准表达长期独处后的保护欲与边界感。",
+          "human": "好",
+          "human_note": "共鸣好。"
+        },
+        "hook": {
+          "ai": "中-好",
+          "ai_note": "单句巧思，但难以独自撑起复杂叙事。",
+          "human": "中-好",
+          "human_note": "可作短句点缀。"
+        },
+        "series": {
+          "ai": "差",
+          "ai_note": "孤立比喻无系列空间。",
+          "human": "差",
+          "human_note": "不适合独立系列。"
+        },
+        "adaptation": {
+          "ai": "中",
+          "ai_note": "只能作为故事里的一句内心独白。",
+          "human": "中",
+          "human_note": "可以学，但只能作为辅助，不建议作为主体。"
+        }
+      },
+      "tags": {
+        "form": "一句话比喻",
+        "valence": "中性"
+      },
+      "usage_scope": "辅助",
+      "carrier": "无",
+      "insertion": "禁止",
+      "insertion_note": "只能作为辅助句插入其他骨架中，禁止单独成帖或承载植入。",
+      "constraints": [
+        "只能作为辅助，不得作为整条帖子的骨架",
+        "禁止植入品牌"
+      ],
+      "elements": [
+        {
+          "element_id": "TH-DATING-061-E1",
+          "role": "语言节奏",
+          "mechanism": "把日常情绪映射成具象自然/生活场景比喻，一句点出心理状态而不说教。",
+          "pattern": "Compare an emotional dating habit to an unexpected concrete ecosystem or object ({concrete_metaphor}).",
+          "evidence": "首帖全文比喻"
+        }
+      ],
+      "usage_history": {
+        "usage_count": 0,
+        "last_used_at": null
+      }
+    },
+    {
+      "case_id": "TH-DATING-062",
+      "title_zh": "Sir… plan the date.",
+      "url": "https://www.threads.net/@seed_archive/post/THDATING062",
+      "author": "@seed_archive_062",
+      "post_date": "2026-09-21",
+      "market": "US",
+      "language": "en",
+      "human_confirmation": "已确认",
+      "legacy_archetype": "F-观点句",
+      "source": {
+        "first_post": "'When imma see you?' Sir… plan the date.",
+        "author_thread": [],
+        "visible_comments": [],
+        "coverage_note": "仅存档首帖全文。",
+        "evidence_level": "仅首帖"
+      },
+      "assessment": {
+        "interaction": {
+          "ai": "好",
+          "ai_note": "超短吐槽直戳痛点，转发极多。",
+          "human": "好",
+          "human_note": "达标。"
+        },
+        "resonance": {
+          "ai": "好",
+          "ai_note": "对模糊邀约的不满极具共鸣。",
+          "human": "好",
+          "human_note": "强共鸣。"
+        },
+        "hook": {
+          "ai": "中-好",
+          "ai_note": "口语复述较常见。",
+          "human": "中",
+          "human_note": "Hook 为中，主要借其对比回击节奏。"
+        },
+        "series": {
+          "ai": "差",
+          "ai_note": "一句观点难以单独成系列。",
+          "human": "差",
+          "human_note": "不单独成帖。"
+        },
+        "adaptation": {
+          "ai": "中",
+          "ai_note": "适合嵌进正向或中性故事里做对照句。",
+          "human": "中",
+          "human_note": "只能作为辅助，不建议作为主体。"
+        }
+      },
+      "tags": {
+        "form": "一句话观点",
+        "valence": "中性"
+      },
+      "usage_scope": "辅助",
+      "carrier": "无",
+      "insertion": "禁止",
+      "insertion_note": "只能作为辅助句使用，不得单独成帖或承载植入。",
+      "constraints": [
+        "只能作为辅助，不得作为整条帖子的骨架",
+        "不复用原句 when imma see you，须改写或转述",
+        "不从本条借 Hook（人工 Hook 为中）"
+      ],
+      "elements": [
+        {
+          "element_id": "TH-DATING-062-E1",
+          "role": "语言节奏",
+          "mechanism": "先复述/转述对方含糊敷衍的问句，紧接着用干脆的期望或动作形成对照回击。",
+          "pattern": "Contrast a vague low-effort question ({vague_prompt}) directly against a concrete decisive action ({decisive_action}).",
+          "evidence": "首帖前后半句对照"
+        },
+        {
+          "element_id": "TH-DATING-062-E2",
+          "role": "语言节奏",
+          "mechanism": "用省略号停顿后接三词祈使句，制造克制而利落的语气转折。",
+          "pattern": "{polite_address}… {three_word_imperative}.",
+          "evidence": "首帖后半句"
+        }
+      ],
+      "usage_history": {
+        "usage_count": 0,
+        "last_used_at": null
+      }
+    },
+    {
+      "case_id": "TH-DATING-067",
+      "title_zh": "让男生分享最糟糕的被拒经历",
+      "url": "https://www.threads.net/@seed_archive/post/THDATING067",
+      "author": "@seed_archive_067",
+      "post_date": "2026-09-25",
+      "market": "US",
+      "language": "en",
+      "human_confirmation": "已确认",
+      "legacy_archetype": "F-提问互动",
+      "source": {
+        "first_post": "Guys, what's the most brutal rejection you've ever gotten that you can laugh about now?",
+        "author_thread": [],
+        "visible_comments": [],
+        "coverage_note": "仅存档首帖全文；首帖本身即为直接提问。",
+        "evidence_level": "仅首帖"
+      },
+      "assessment": {
+        "interaction": {
+          "ai": "好",
+          "ai_note": "指定对象加安全情绪缓冲（can laugh about now），回复率极高。",
+          "human": "好",
+          "human_note": "高回复互动。"
+        },
+        "resonance": {
+          "ai": "好",
+          "ai_note": "人人都有可自嘲的尴尬被拒经历，门槛极低。",
+          "human": "好",
+          "human_note": "普适共鸣。"
+        },
+        "hook": {
+          "ai": "中-好",
+          "ai_note": "标准人群点名提问。",
+          "human": "中-好",
+          "human_note": "适合 ask 题材。"
+        },
+        "series": {
+          "ai": "好",
+          "ai_note": "可替换不同约会话题持续做提问帖。",
+          "human": "好",
+          "human_note": "ask 题材核心互动模板。"
+        },
+        "adaptation": {
+          "ai": "中-好",
+          "ai_note": "纯互动不适合硬植入，适合养号和做结尾评论入口。",
+          "human": "中-好",
+          "human_note": "互动用途，禁止植入。"
+        }
+      },
+      "tags": {
+        "form": "提问",
+        "valence": "中性"
+      },
+      "usage_scope": "互动",
+      "carrier": "无",
+      "insertion": "禁止",
+      "insertion_note": "提问帖仅用于互动与评论入口，禁止植入品牌。",
+      "constraints": [
+        "仅限互动用途（提问帖骨架或结尾评论入口）",
+        "禁止植入品牌",
+        "提问需带情绪安全缓冲（如事后能笑出来），避免引战"
+      ],
+      "elements": [
+        {
+          "element_id": "TH-DATING-067-E1",
+          "role": "评论入口",
+          "mechanism": "点名特定群体 + 抛出带时间缓冲的自嘲型问题，显著降低评论心理门槛。",
+          "pattern": "{target_group}, what's the most {memorable_dating_moment} you've had that {lighthearted_buffer}?",
+          "evidence": "首帖全文（直接邀请回答的提问句）"
+        }
+      ],
+      "usage_history": {
+        "usage_count": 0,
+        "last_used_at": null
+      }
+    }
+  ]
+}

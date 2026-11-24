@@ -1,0 +1,47 @@
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+from app.models.types import JSONBCompat
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def new_uuid() -> str:
+    return str(uuid.uuid4())
+
+
+class Candidate(Base):
+    __tablename__ = "candidates"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_uuid)
+    account_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("accounts.id"), nullable=True)
+    persona_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("personas.id"), nullable=True)
+    genre: Mapped[str] = mapped_column(String(32), nullable=False)
+    post_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    asset_payload: Mapped[dict | None] = mapped_column(JSONBCompat, nullable=True)
+    rendered_asset_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embed_carrier: Mapped[str] = mapped_column(String(32), nullable=False, default="无")
+    fit_point: Mapped[str | None] = mapped_column(Text, nullable=True)
+    references_data: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
+    inherited_constraints: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
+    is_concept: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    needs_product_check: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    product_check_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    downgrade_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    comment_angles: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
+    ai_flavor_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    gate_report: Mapped[dict | None] = mapped_column(JSONBCompat, nullable=True)
+    review_status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING_REVIEW")
+    rejection_reason: Mapped[dict | None] = mapped_column(JSONBCompat, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("idx_candidates_status", "review_status", "created_at"),
+    )

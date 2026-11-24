@@ -1,0 +1,59 @@
+{
+  "brand_id": "duet-us",
+  "version": 3,
+  "name": "Duet",
+  "market": "US",
+  "language": "en-US",
+  "mission": "Help singles connect through genuine compatibility rather than endless mindless swiping.",
+  "core_values": [
+    "Authenticity over perfection",
+    "Shared interests spark real chemistry",
+    "Respectful and intentional dating"
+  ],
+  "brand_tone": {
+    "keywords": ["casual", "witty", "grounded", "anti-cringe"],
+    "notes": "像朋友在 Threads 上随口分享真实经历，绝不用广告腔或营销感形容词。"
+  },
+  "target_audience": "22-32 岁美国都市单身人群，对快餐式约会软件感到疲惫，看重共同爱好与具体契合点。",
+  "brand_messages": [
+    {
+      "category": "兴趣爱好契合",
+      "granularity_rule": "必须落到具体小众/具象项目（如 muay thai、bouldering），禁止写泛化的'运动'或'音乐'",
+      "examples": ["muay thai", "vinyl collecting", "late-night ramen spots"]
+    }
+  ],
+  "dos": [
+    "PR 贴必须遵循「先契合、再见面」的叙事顺序",
+    "文字植入时，品牌在正文中只出现一次，仅承担「怎么认识的」这一剧情功能",
+    "故事里没有自然位置承接品牌时，主动降级为日常贴"
+  ],
+  "donts": [
+    "首句绝对不能出现品牌名",
+    "不能把「确定关系/官宣」写成产品的功劳",
+    "禁止拉踩任何竞品",
+    "禁止使用「大家都说」「评论区都在说」等无证据群体外推词"
+  ],
+  "forbidden_competitors": ["Hinge", "Tinder", "Bumble", "Raya", "Coffee Meets Bagel"],
+  "safety_exclusions": ["politics", "sensitive_social_issues", "minors", "family_drama", "competitor_bashing"],
+  "verified_features": [
+    {
+      "feature_key": "interest_tag_matching",
+      "description": "基于用户资料中的兴趣标签推荐匹配对象",
+      "allowed_claim": "可以写「因为共同兴趣标签匹配到」，暂不能写「系统主动推送了特定推荐理由弹窗」"
+    }
+  ],
+  "visual_assets": {
+    "font_files": ["s3://assets/duet/Inter-Regular.woff2", "s3://assets/duet/Inter-SemiBold.woff2"],
+    "chat_log_theme": {
+      "primary_bubble_color": "#5B4BFF",
+      "secondary_bubble_color": "#F2F3F5",
+      "template_version": "v1.2"
+    },
+    "profile_card_theme": {
+      "card_bg_color": "#FFFFFF",
+      "accent_color": "#FF4F79",
+      "allowed_fields": ["first_name", "age", "prompts", "interest_tags"],
+      "template_version": "v1.0"
+    }
+  }
+}

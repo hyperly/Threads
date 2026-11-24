@@ -1,0 +1,65 @@
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.database import Base
+from app.models.types import JSONBCompat
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def new_uuid() -> str:
+    return str(uuid.uuid4())
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_uuid)
+    handle: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    display_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oauth_access_token: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    oauth_token_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="ACTIVE")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    personas: Mapped[list["Persona"]] = relationship("Persona", back_populates="account", cascade="all, delete-orphan")
+
+
+class Persona(Base):
+    __tablename__ = "personas"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_uuid)
+    persona_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    brand_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("brands.brand_id", ondelete="SET NULL"), nullable=True
+    )
+    account_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=True
+    )
+    confirmation_status: Mapped[str] = mapped_column(String(32), nullable=False, default="draft")
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    backstory: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    personality_traits: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
+    tone_instructions: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    writing_style: Mapped[dict] = mapped_column(JSONBCompat, nullable=False, default=dict)
+    allowed_genres: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
+    allowed_skeletons: Mapped[dict | list] = mapped_column(JSONBCompat, nullable=False, default=dict)
+    must_avoid_topics: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
+    pr_ratio_cap: Mapped[float] = mapped_column(Float, nullable=False, default=0.25)
+    publish_policy: Mapped[dict] = mapped_column(JSONBCompat, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    account: Mapped[Account | None] = relationship("Account", back_populates="personas")

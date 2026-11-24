@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chat Log Renderer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background: #f6f7fb;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      padding: 24px;
+    }
+    #capture-target {
+      width: 680px;
+      background: #ffffff;
+      border-radius: 28px;
+      box-shadow: 0 18px 50px rgba(15, 23, 42, 0.08);
+      overflow: hidden;
+      border: 1px solid #e5e7eb;
+    }
+    .header {
+      padding: 20px 26px;
+      border-bottom: 1px solid #f1f5f9;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .header-title {
+      font-weight: 700;
+      font-size: 18px;
+      color: #0f172a;
+    }
+    .tag {
+      font-size: 13px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: #eef2ff;
+      color: #4338ca;
+    }
+    .messages {
+      padding: 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .bubble {
+      max-width: 78%;
+      padding: 14px 18px;
+      border-radius: 20px;
+      font-size: 17px;
+      line-height: 1.45;
+    }
+    .bubble.me {
+      align-self: flex-end;
+      background: var(--primary-bubble, #5B4BFF);
+      color: #ffffff;
+      border-bottom-right-radius: 6px;
+    }
+    .bubble.them {
+      align-self: flex-start;
+      background: var(--secondary-bubble, #F2F3F5);
+      color: #111827;
+      border-bottom-left-radius: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div id="capture-target">
+    <div class="header">
+      <div class="header-title" id="brand-header">Messages</div>
+      <div class="tag" id="match-tag"></div>
+    </div>
+    <div class="messages" id="messages-root"></div>
+  </div>
+  <script>
+    window.renderApp = function(data) {
+      const theme = data.theme || {};
+      if (theme.primary_bubble_color) {
+        document.documentElement.style.setProperty("--primary-bubble", theme.primary_bubble_color);
+      }
+      if (theme.secondary_bubble_color) {
+        document.documentElement.style.setProperty("--secondary-bubble", theme.secondary_bubble_color);
+      }
+      const header = document.getElementById("brand-header");
+      header.textContent = data.brand_name ? `${data.brand_name} Chat` : "Messages";
+
+      const tagEl = document.getElementById("match-tag");
+      if (data.match_tag) {
+        tagEl.textContent = `Shared: ${data.match_tag}`;
+      } else {
+        tagEl.style.display = "none";
+      }
+
+      const root = document.getElementById("messages-root");
+      root.innerHTML = "";
+      (data.messages || []).forEach((m) => {
+        const div = document.createElement("div");
+        div.className = "bubble " + (m.sender === "me" ? "me" : "them");
+        div.textContent = m.text;
+        root.appendChild(div);
+      });
+    };
+    if (window.__INITIAL_PAYLOAD__) {
+      window.renderApp(window.__INITIAL_PAYLOAD__);
+    }
+  </script>
+</body>
+</html>

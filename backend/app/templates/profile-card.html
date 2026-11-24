@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Profile Card Renderer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      padding: 24px;
+    }
+    #capture-target {
+      width: 680px;
+      background: var(--card-bg, #FFFFFF);
+      border-radius: 28px;
+      box-shadow: 0 18px 50px rgba(15, 23, 42, 0.09);
+      padding: 30px;
+      border: 1px solid #e2e8f0;
+    }
+    .top-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 18px;
+    }
+    .name-age {
+      font-size: 30px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .brand-badge {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--accent-color, #FF4F79);
+      text-transform: uppercase;
+    }
+    .tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 24px;
+    }
+    .tag {
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: #fff1f2;
+      color: var(--accent-color, #FF4F79);
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .prompts {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .prompt-card {
+      background: #f8fafc;
+      border-radius: 18px;
+      padding: 18px 20px;
+      border: 1px solid #f1f5f9;
+    }
+    .prompt-q {
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: #64748b;
+      margin-bottom: 8px;
+    }
+    .prompt-a {
+      font-size: 19px;
+      font-weight: 600;
+      color: #0f172a;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <div id="capture-target">
+    <div class="top-bar">
+      <div class="name-age" id="name-age"></div>
+      <div class="brand-badge" id="brand-badge"></div>
+    </div>
+    <div class="tags" id="tags-root"></div>
+    <div class="prompts" id="prompts-root"></div>
+  </div>
+  <script>
+    window.renderApp = function(data) {
+      const theme = data.theme || {};
+      if (theme.card_bg_color) {
+        document.documentElement.style.setProperty("--card-bg", theme.card_bg_color);
+      }
+      if (theme.accent_color) {
+        document.documentElement.style.setProperty("--accent-color", theme.accent_color);
+      }
+      document.getElementById("name-age").textContent = `${data.first_name || "Alex"}, ${data.age || 27}`;
+      document.getElementById("brand-badge").textContent = data.brand_name || "";
+
+      const tagsRoot = document.getElementById("tags-root");
+      tagsRoot.innerHTML = "";
+      (data.interest_tags || []).forEach((tag) => {
+        const span = document.createElement("span");
+        span.className = "tag";
+        span.textContent = tag;
+        tagsRoot.appendChild(span);
+      });
+
+      const promptsRoot = document.getElementById("prompts-root");
+      promptsRoot.innerHTML = "";
+      (data.prompts || []).forEach((p) => {
+        const card = document.createElement("div");
+        card.className = "prompt-card";
+        card.innerHTML = `<div class="prompt-q"></div><div class="prompt-a"></div>`;
+        card.querySelector(".prompt-q").textContent = p.question;
+        card.querySelector(".prompt-a").textContent = p.answer;
+        promptsRoot.appendChild(card);
+      });
+    };
+    if (window.__INITIAL_PAYLOAD__) {
+      window.renderApp(window.__INITIAL_PAYLOAD__);
+    }
+  </script>
+</body>
+</html>
