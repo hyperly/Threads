@@ -57,6 +57,9 @@ class GenerationPlan(BaseModel):
     weekly_pr_used: int
     elements: list[PlannedElement] = Field(default_factory=list)
     inherited_constraints: list[str] = Field(default_factory=list)
+    insertion_sample: dict[str, Any] | None = None
+    cross_mechanisms: list[str] = Field(default_factory=list)
+    memory_context: list[str] = Field(default_factory=list)
 
 
 class ReferenceAttribution(BaseModel):
@@ -89,10 +92,22 @@ class GateCheckDetail(BaseModel):
     message: str
 
 
+class AIFlavorBreakdownItem(BaseModel):
+    item_key: str
+    name: str
+    score: int = 0
+    hits: list[str] = Field(default_factory=list)
+
+
 class GateReport(BaseModel):
     passed: bool
     blocked_layer: Literal["L1", "L2", "L3", "L4"] | None = None
     ai_flavor_score: float = 0.0
+    ai_flavor_score_100: int = 0
+    ai_flavor_breakdown: list[AIFlavorBreakdownItem] = Field(default_factory=list)
+    brand_substitution_check: dict[str, Any] | None = None
+    humanizer_applied: bool = False
+    self_audit_11: list[dict[str, Any]] = Field(default_factory=list)
     rewrite_attempts: int = 0
     removed_ungrounded_elements: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
@@ -101,6 +116,12 @@ class GateReport(BaseModel):
 
 class GenerationExecuteRequest(BaseModel):
     plan: GenerationPlan
+    render_asset: bool = True
+    persist: bool = True
+
+
+class GenerationVariantsRequest(GenerationPlanRequest):
+    variant_count: int = Field(default=3, ge=2, le=3, description="PRD-v5.1 GEN-5: 每次生成 2–3 个不同候选")
     render_asset: bool = True
     persist: bool = True
 

@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -12,13 +13,24 @@ from app.schemas.analytics import (
     SkepticismReportRequest,
     SkepticismReportResponse,
 )
+from app.schemas.memory_engage import (
+    DailyFollowerOut,
+    DailyFollowerRecordRequest,
+    OverviewDashboardResponse,
+    PublishedPostsAnalyticsResponse,
+)
 from app.services.analytics import (
     collect_due_insights,
     collect_insights_for_task,
     get_element_analytics_board,
+    get_overview_dashboard,
+    get_published_posts_analytics,
+    list_daily_followers,
     record_audience_skepticism,
+    record_daily_followers,
     writeback_review_conclusion,
 )
+from app.services.threads_publisher import sanitize_error_message
 
 router = APIRouter(tags=["analytics-and-feedback"])
 
@@ -51,6 +63,11 @@ def trigger_insights_collection(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except (RuntimeError, httpx.HTTPError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Threads Insights 拉取失败：{sanitize_error_message(str(exc))}",
+        ) from exc
 
 
 @router.post("/feedbacks/skepticism", response_model=SkepticismReportResponse)
@@ -83,3 +100,61 @@ def submit_review_conclusion(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.get("/overview", response_model=OverviewDashboardResponse)
+def get_overview_endpoint(db: Session = Depends(get_db)) -> OverviewDashboardResponse:
+    """PG-01 全局总览页：待审数、今明排期、告警、各号周日常/PR 比例、Top 浏览量帖子。"""
+
+    return get_overview_dashboard(db)
+
+
+@router.get("/analytics/posts", response_model=PublishedPostsAnalyticsResponse)
+def list_published_posts_analytics_endpoint(
+    account_id: str | None = Query(default=None),
+    sort_by: str = Query(default="views"),
+    recent_window: int = Query(default=30, ge=5, le=200),
+    min_samples: int = Query(default=5, ge=1, le=30),
+    db: Session = Depends(get_db),
+) -> PublishedPostsAnalyticsResponse:
+    """PG-10 / DATA-3~DATA-6：已发布帖子列表，默认按浏览量降序，含同帖龄相对本号中位数倍数。"""
+
+    return get_published_posts_analytics(
+        db,
+        account_id=account_id,
+        sort_by=sort_by,
+        recent_window=recent_window,
+        min_samples=min_samples,
+    )
+
+
+@router.post("/analytics/followers/record", response_model=DailyFollowerOut)
+def record_daily_followers_endpoint(
+    req: DailyFollowerRecordRequest,
+    db: Session = Depends(get_db),
+) -> DailyFollowerOut:
+    """DATA-1：记录账号每日粉丝数快照并计算涨粉增量。"""
+
+    try:
+        snap = record_daily_followers(db, req)
+        return DailyFollowerOut.model_validate(snap)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except (RuntimeError, httpx.HTTPError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"拉取粉丝数失败：{sanitize_error_message(str(exc))}",
+        ) from exc
+
+
+@router.get("/analytics/followers", response_model=list[DailyFollowerOut])
+def list_daily_followers_endpoint(
+    account_id: str | None = Query(default=None),
+    limit: int = Query(default=60, ge=1, le=365),
+    db: Session = Depends(get_db),
+) -> list[DailyFollowerOut]:
+    """DATA-1：查询每日粉丝数历史记录。"""
+
+    return list_daily_followers(db, account_id=account_id, limit=limit)

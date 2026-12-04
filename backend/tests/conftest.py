@@ -17,6 +17,7 @@ def _isolate_test_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep unit tests deterministic & offline even when backend/.env has live keys."""
     monkeypatch.setattr(settings, "llm_provider", "mock")
     monkeypatch.setattr(settings, "threads_publish_dry_run", True)
+    monkeypatch.setattr(settings, "enable_background_scheduler", False)
 
 
 @pytest.fixture()

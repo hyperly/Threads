@@ -1,0 +1,4 @@
+interface:
+  display_name: "Threads 真人化"
+  short_description: "让 Threads 文案保留传播力，同时去除 AI 写作痕迹"
+  default_prompt: "Use $threads-humanizer to rewrite this Threads draft like a specific real person posted it after something just happened."

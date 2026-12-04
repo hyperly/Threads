@@ -1,9 +1,13 @@
+from datetime import date, datetime, timedelta, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.config import settings
 from app.core.database import get_db
-from app.models.case import CaseAdmissionAudit, ReferenceCase
+from app.models.case import CaseAdmissionAudit, CaseElement, InsertionLanguageSample, ReferenceCase
 from app.schemas.case import (
     CL1CheckResult,
     CaseAdmissionAuditOut,
@@ -13,6 +17,7 @@ from app.schemas.case import (
     ReferenceCaseOut,
 )
 from app.services.admission import admit_case, override_admit_case, run_cl1_checks
+from app.services.case_importer import import_cases_from_file
 
 router = APIRouter(prefix="/cases", tags=["cases"])
 
@@ -97,6 +102,216 @@ def list_cases(
     return list(db.scalars(stmt).all())
 
 
+@router.get("/insertion-samples")
+def list_insertion_samples(db: Session = Depends(get_db)) -> list[dict]:
+    """查询 INSERTION LANGUAGE LIBRARY 全部植入语言样本（区分真实竞品样本与团队模板）。"""
+
+    rows = list(
+        db.scalars(
+            select(InsertionLanguageSample).order_by(InsertionLanguageSample.sample_id.asc())
+        ).all()
+    )
+    return [
+        {
+            "sample_id": r.sample_id,
+            "brand_source": r.brand_source,
+            "is_team_template": r.is_team_template,
+            "excerpt": r.excerpt,
+            "mention_pattern": r.mention_pattern,
+            "mention_position": r.mention_position,
+            "tone": r.tone,
+            "reusable_rule": r.reusable_rule,
+            "avoid": r.avoid,
+            "use_count": r.use_count,
+        }
+        for r in rows
+    ]
+
+
+class CaseArchiveRequest(BaseModel):
+    reason: str = Field(..., min_length=2, max_length=300, description="归档/淘汰原因（如重复消耗、热点失效、高打回/质疑）")
+    replacement_case_id: str | None = Field(default=None, max_length=64)
+    operator: str = Field(default="operator", min_length=1, max_length=64)
+
+
+@router.get("/maintenance/summary")
+def get_case_maintenance_summary(db: Session = Depends(get_db)) -> dict:
+    """案例库容量监控（100条活跃上限）与待淘汰案例建议列表。"""
+
+    all_cases = list(
+        db.scalars(
+            select(ReferenceCase).options(selectinload(ReferenceCase.elements)).order_by(ReferenceCase.case_id.asc())
+        ).all()
+    )
+    active_cases = [c for c in all_cases if c.status == "ADMITTED"]
+    archived_cases = [c for c in all_cases if c.status == "ARCHIVED"]
+    max_uses = int(settings.max_case_usage_count)
+    capacity_limit = int(settings.active_case_capacity_limit)
+
+    retirement_candidates: list[dict] = []
+    for c in active_cases:
+        reasons: list[str] = []
+        if int(c.usage_count or 0) >= max_uses:
+            reasons.append(f"已达使用次数上限 ({c.usage_count}/{max_uses})")
+        total_rejects = sum(int(e.reject_count or 0) for e in (c.elements or []))
+        total_skeptics = sum(int(e.skeptic_count or 0) for e in (c.elements or []))
+        if total_rejects >= 3:
+            reasons.append(f"关联元素累计被打回 {total_rejects} 次")
+        if total_skeptics >= 2:
+            reasons.append(f"关联元素累计触发观众质疑 {total_skeptics} 次")
+
+        if reasons:
+            retirement_candidates.append(
+                {
+                    "case_id": c.case_id,
+                    "title_zh": c.title_zh,
+                    "usage_count": int(c.usage_count or 0),
+                    "total_rejects": total_rejects,
+                    "total_skeptics": total_skeptics,
+                    "reasons": reasons,
+                }
+            )
+
+    return {
+        "active_count": len(active_cases),
+        "archived_count": len(archived_cases),
+        "capacity_limit": capacity_limit,
+        "over_capacity": len(active_cases) > capacity_limit,
+        "max_case_usage_count": max_uses,
+        "retirement_candidates_count": len(retirement_candidates),
+        "retirement_candidates": retirement_candidates,
+    }
+
+
+@router.post("/{case_id}/archive")
+def archive_case(
+    case_id: str,
+    req: CaseArchiveRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """将案例从活跃库淘汰归档（保留原文、永久 ID 与人工反馈，不再参与生成检索）。"""
+
+    case_obj = db.get(ReferenceCase, case_id)
+    if case_obj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Case '{case_id}' not found")
+    if case_obj.status == "ARCHIVED":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"案例 {case_id} 已经处于已归档状态")
+
+    now = datetime.now(timezone.utc)
+    case_obj.status = "ARCHIVED"
+    assessment = dict(case_obj.assessment or {})
+    assessment["archive_reason"] = req.reason.strip()
+    assessment["archived_at"] = now.isoformat()
+    if req.replacement_case_id:
+        assessment["replacement_case_id"] = req.replacement_case_id.strip()
+    case_obj.assessment = assessment
+
+    audit = CaseAdmissionAudit(
+        case_id=case_obj.case_id,
+        action="ARCHIVE",
+        cl1_passed=True,
+        cl1_results=[],
+        cl2_answers={"replacement_case_id": req.replacement_case_id},
+        override_reason=req.reason.strip(),
+        operator=req.operator,
+    )
+    db.add(audit)
+    db.commit()
+    db.refresh(case_obj)
+
+    active_count = db.scalar(select(func.count(ReferenceCase.case_id)).where(ReferenceCase.status == "ADMITTED")) or 0
+    return {
+        "case_id": case_obj.case_id,
+        "status": case_obj.status,
+        "archive_reason": req.reason.strip(),
+        "replacement_case_id": req.replacement_case_id,
+        "active_count": int(active_count),
+    }
+
+
+@router.post("/{case_id}/restore")
+def restore_archived_case(
+    case_id: str,
+    operator: str = Query(default="operator"),
+    db: Session = Depends(get_db),
+) -> dict:
+    """将已归档案例恢复为活跃状态（ADMITTED），占用一个活跃名额。"""
+
+    case_obj = db.get(ReferenceCase, case_id)
+    if case_obj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Case '{case_id}' not found")
+    case_obj.status = "ADMITTED"
+    db.add(
+        CaseAdmissionAudit(
+            case_id=case_obj.case_id,
+            action="RESTORE",
+            cl1_passed=True,
+            cl1_results=[],
+            override_reason="人工恢复归档案例",
+            operator=operator,
+        )
+    )
+    db.commit()
+    active_count = db.scalar(select(func.count(ReferenceCase.case_id)).where(ReferenceCase.status == "ADMITTED")) or 0
+    return {
+        "case_id": case_obj.case_id,
+        "status": case_obj.status,
+        "active_count": int(active_count),
+        "over_capacity": int(active_count) > int(settings.active_case_capacity_limit),
+    }
+
+
+class CaseElementPatch(BaseModel):
+    element_id: str = Field(..., min_length=1, max_length=64)
+    role: str = Field(..., min_length=1, max_length=32)
+    mechanism: str = Field(..., min_length=1)
+    pattern: str = Field(..., min_length=1)
+    evidence: str = Field(default="首帖全文")
+
+
+class CaseUpdateRequest(BaseModel):
+    title_zh: str | None = None
+    human_confirmation: str | None = None
+    usage_scope: str | None = None
+    form: str | None = None
+    valence: str | None = None
+    carrier: str | None = None
+    insertion: str | None = None
+    insertion_note: str | None = None
+    constraints: list[str] | None = None
+    first_post: str | None = None
+    elements: list[CaseElementPatch] | None = None
+    operator: str = "web-console"
+
+
+class CaseBatchImportRequest(BaseModel):
+    filename: str = Field(..., min_length=3, max_length=255)
+    content_base64: str = Field(..., min_length=4)
+    operator: str = "web-console"
+
+
+@router.post("/import")
+def batch_import_cases(
+    req: CaseBatchImportRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """支持网页端上传 .xlsx / .csv / .json 批量新增或增量更新案例库（保留已有使用计数与归因）。"""
+    try:
+        return import_cases_from_file(
+            db,
+            filename=req.filename,
+            content_base64=req.content_base64,
+            operator=req.operator,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"文件解析或导入失败：{exc}",
+        ) from exc
+
+
 @router.get("/{case_id}", response_model=ReferenceCaseOut)
 def get_case(case_id: str, db: Session = Depends(get_db)) -> ReferenceCase:
     case_obj = db.scalar(
@@ -107,6 +322,86 @@ def get_case(case_id: str, db: Session = Depends(get_db)) -> ReferenceCase:
     if case_obj is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Case '{case_id}' not found")
     return case_obj
+
+
+@router.patch("/{case_id}", response_model=ReferenceCaseOut)
+def update_case(
+    case_id: str,
+    req: CaseUpdateRequest,
+    db: Session = Depends(get_db),
+) -> ReferenceCase:
+    """在线编辑已入库案例的元数据、原帖存档、约束与元素拆解（保留历史使用计数与审计留痕）。"""
+    case_obj = db.scalar(
+        select(ReferenceCase)
+        .options(selectinload(ReferenceCase.elements))
+        .where(ReferenceCase.case_id == case_id)
+    )
+    if case_obj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Case '{case_id}' not found")
+
+    if req.title_zh is not None:
+        case_obj.title_zh = req.title_zh.strip()
+    if req.human_confirmation is not None:
+        case_obj.human_confirmation = req.human_confirmation.strip()
+    if req.usage_scope is not None:
+        case_obj.usage_scope = req.usage_scope.strip()
+    if req.form is not None:
+        case_obj.form = req.form.strip()
+    if req.valence is not None:
+        case_obj.valence = req.valence.strip()
+    if req.carrier is not None:
+        case_obj.carrier = req.carrier.strip()
+    if req.insertion is not None:
+        case_obj.insertion = req.insertion.strip()
+    if req.insertion_note is not None:
+        case_obj.insertion_note = req.insertion_note.strip()
+    if req.constraints is not None:
+        case_obj.constraints = [c.strip() for c in req.constraints if c and c.strip()]
+    if req.first_post is not None:
+        src = dict(case_obj.source or {})
+        src["first_post"] = req.first_post.strip()
+        case_obj.source = src
+
+    if req.elements is not None:
+        existing_map = {e.element_id: e for e in case_obj.elements}
+        for el in req.elements:
+            eid = el.element_id.strip()
+            if eid in existing_map:
+                target = existing_map[eid]
+                target.role = el.role.strip()
+                target.mechanism = el.mechanism.strip()
+                target.pattern = el.pattern.strip()
+                target.evidence = el.evidence.strip() or "首帖全文"
+            else:
+                db.add(
+                    CaseElement(
+                        element_id=eid,
+                        case_id=case_obj.case_id,
+                        role=el.role.strip(),
+                        mechanism=el.mechanism.strip(),
+                        pattern=el.pattern.strip(),
+                        evidence=el.evidence.strip() or "首帖全文",
+                    )
+                )
+
+    db.add(
+        CaseAdmissionAudit(
+            case_id=case_obj.case_id,
+            action="UPDATE",
+            cl1_passed=True,
+            cl1_results=[],
+            override_reason="人工在线编辑案例配置",
+            operator=req.operator,
+        )
+    )
+    db.commit()
+    refreshed = db.scalar(
+        select(ReferenceCase)
+        .options(selectinload(ReferenceCase.elements))
+        .where(ReferenceCase.case_id == case_id)
+    )
+    assert refreshed is not None
+    return refreshed
 
 
 @router.post("/{case_id}/override", status_code=status.HTTP_201_CREATED)

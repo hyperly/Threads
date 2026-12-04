@@ -19,11 +19,12 @@ class ElementFeedbackOut(BaseModel):
     publish_task_id: str | None
     threads_post_id: str
     post_age_days: int
-    views: int
+    views: int | None = None
     likes: int
     replies: int
     reposts: int
     quotes: int
+    shares: int | None = None
     has_audience_skepticism: bool
     fetched_at: datetime
 

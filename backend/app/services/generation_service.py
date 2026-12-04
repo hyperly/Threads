@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.account import Persona
 from app.models.brand import Brand
 from app.models.candidate import Candidate
+from app.models.case import InsertionLanguageSample
 from app.schemas.generation import (
     CandidateOut,
     GenerationExecuteRequest,
     GenerationExecuteResponse,
+    GenerationPlanRequest,
+    GenerationVariantsRequest,
 )
+from app.services.assembly import build_generation_plan
 from app.services.asset_renderer import AssetRenderer
 from app.services.llm_provider import LLMProvider, get_llm_provider
 from app.services.quality_gate import run_quality_gate_pipeline
@@ -64,9 +70,18 @@ def execute_generation_plan(
             comment_angles=final_draft.comment_angles,
             ai_flavor_score=gate_report.ai_flavor_score,
             gate_report=gate_report.model_dump(),
+            brand_version=brand.version,
+            version_history=[],
+            brand_substitution_check=gate_report.brand_substitution_check,
             review_status="PENDING_REVIEW" if gate_report.passed else "GATE_BLOCKED",
         )
         db.add(cand)
+        # Issue #8: Increment InsertionLanguageSample.use_count & last_used_at for true rotation
+        if gate_report.passed and plan.insertion_sample and plan.insertion_sample.get("sample_id"):
+            il_obj = db.get(InsertionLanguageSample, plan.insertion_sample["sample_id"])
+            if il_obj is not None:
+                il_obj.use_count += 1
+                il_obj.last_used_at = datetime.now(timezone.utc)
         db.commit()
         db.refresh(cand)
         candidate_out = CandidateOut.model_validate(cand)
@@ -77,3 +92,43 @@ def execute_generation_plan(
         gate_report=gate_report,
         rendered_asset_url=rendered_asset_url,
     )
+
+
+def generate_multiple_variants(
+    db: Session,
+    req: GenerationVariantsRequest,
+    *,
+    llm_provider: LLMProvider | None = None,
+    asset_renderer: AssetRenderer | None = None,
+) -> list[dict]:
+    """PRD-v5.1 GEN-5: Generate 2-3 genuinely different candidate variants using distinct seeds/skeletons."""
+
+    base_seed = req.seed if req.seed is not None else 100
+    results: list[dict] = []
+    for i in range(req.variant_count):
+        plan_req = GenerationPlanRequest(
+            brand_id=req.brand_id,
+            persona_key=req.persona_key,
+            genre=req.genre,
+            topic=req.topic,
+            want_pr=req.want_pr,
+            fit_point=req.fit_point,
+            weekly_total_posts=req.weekly_total_posts,
+            has_prior_context=req.has_prior_context,
+            seed=base_seed + i * 17,
+        )
+        plan = build_generation_plan(db, plan_req)
+        exec_res = execute_generation_plan(
+            db,
+            GenerationExecuteRequest(plan=plan, render_asset=req.render_asset, persist=req.persist),
+            llm_provider=llm_provider,
+            asset_renderer=asset_renderer,
+        )
+        results.append(
+            {
+                "variant_index": i + 1,
+                "plan": plan.model_dump(mode="json"),
+                "result": exec_res.model_dump(mode="json"),
+            }
+        )
+    return results

@@ -8,10 +8,12 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.config import settings
 from app.models.account import Persona
 from app.models.brand import Brand
 from app.models.candidate import Candidate
-from app.models.case import CaseElement, ReferenceCase
+from app.models.case import CaseElement, InsertionLanguageSample, ReferenceCase
+from app.models.memory_engage import PostMemory
 from app.schemas.generation import (
     EmbedCarrier,
     GenerationPlan,
@@ -88,7 +90,8 @@ def compute_weekly_pr_cap(
         )
     ) or 0
 
-    ratio_cap = math.floor(weekly_total_posts * 0.6)
+    # PRD-v5.1 GEN-2: 默认每个账号每周 PR 帖占 35% (3–4 成)，受库存上限约束
+    ratio_cap = math.floor(weekly_total_posts * 0.35)
     cap = min(available_main_cases, ratio_cap)
 
     if persona is not None and persona.pr_ratio_cap is not None:
@@ -96,13 +99,18 @@ def compute_weekly_pr_cap(
         cap = min(cap, persona_cap)
 
     seven_days_ago = datetime.now(timezone.utc) - timedelta(days=7)
-    weekly_pr_used = db.scalar(
-        select(func.count(Candidate.id)).where(
-            Candidate.post_type == "PR贴",
-            Candidate.review_status != "REJECTED",
-            Candidate.created_at >= seven_days_ago,
-        )
-    ) or 0
+    pr_stmt = select(func.count(Candidate.id)).where(
+        Candidate.post_type == "PR贴",
+        Candidate.review_status != "REJECTED",
+        Candidate.created_at >= seven_days_ago,
+    )
+    # PRD-v5.1 GEN-2: Weekly PR usage is scoped per account (fallback to persona if unbound)
+    if persona is not None:
+        if persona.account_id:
+            pr_stmt = pr_stmt.where(Candidate.account_id == persona.account_id)
+        else:
+            pr_stmt = pr_stmt.where(Candidate.persona_id == persona.id)
+    weekly_pr_used = db.scalar(pr_stmt) or 0
 
     return int(cap), int(weekly_pr_used)
 
@@ -152,6 +160,15 @@ def _pick_skeleton_case(
     if not cases:
         raise ValueError(f"题材 '{req.genre}' 没有可用的已入库骨架案例（受人设与案例库库存限制）")
 
+    # Hard usage cap: once a case has been used >= max_case_usage_count times, stop reusing it as skeleton
+    max_uses = max(1, int(settings.max_case_usage_count))
+    under_cap_cases = [c for c in cases if int(c.usage_count or 0) < max_uses]
+    if not under_cap_cases:
+        raise ValueError(
+            f"题材 '{req.genre}' 的可用骨架案例均已达到最大使用次数上限（{max_uses} 次），请前往案例库归档并补充新案例"
+        )
+    cases = under_cap_cases
+
     # CL-20: 7 天内使用过的主体案例强制剔除冷却中案例
     cooldown_cutoff = now - timedelta(days=SKELETON_COOLDOWN_DAYS)
     cooled_cases = [
@@ -166,9 +183,19 @@ def _pick_skeleton_case(
     if not cooled_cases:
         raise ValueError(f"题材 '{req.genre}' 的主体骨架案例均在 7 天冷却期内（CL-20）")
 
-    # If user wants PR post, prefer insertable main skeletons when available
+    # If user wants PR post, prefer human-confirmed insertable main skeletons (PRD-v5.1 CASE-4)
     if req.want_pr:
-        pr_candidates = [c for c in cooled_cases if c.insertion in {"允许", "有条件"}]
+        pr_candidates = [
+            c
+            for c in cooled_cases
+            if c.insertion in {"允许", "有条件"} and c.human_confirmation in {"已确认", "已人工确认"}
+        ]
+        if not pr_candidates:
+            pr_candidates = [
+                c
+                for c in cooled_cases
+                if c.insertion in {"允许", "有条件"} and c.human_confirmation != "仅AI初评"
+            ]
         if pr_candidates:
             cooled_cases = pr_candidates
 
@@ -258,6 +285,7 @@ def _pick_optional_aux_element(
             .where(
                 ReferenceCase.status == "ADMITTED",
                 ReferenceCase.usage_scope == "辅助",
+                ReferenceCase.usage_count < max(1, int(settings.max_case_usage_count)),
                 CaseElement.role == "语言节奏",
                 ReferenceCase.case_id.notin_(exclude_case_ids),
             )
@@ -301,6 +329,7 @@ def _pick_optional_comment_entry(
             .options(selectinload(CaseElement.reference_case))
             .where(
                 ReferenceCase.status == "ADMITTED",
+                ReferenceCase.usage_count < max(1, int(settings.max_case_usage_count)),
                 CaseElement.role == "评论入口",
                 ReferenceCase.case_id.notin_(exclude_case_ids),
             )
@@ -413,6 +442,54 @@ def build_generation_plan(
     # Deduplicate inherited_constraints preserving order
     dedup_constraints = list(dict.fromkeys(c for c in inherited_constraints if c and c.strip()))
 
+    # Skill INSERTION LANGUAGE LIBRARY: pick least-used insertion sample for PR posts
+    insertion_sample: dict | None = None
+    if post_type == "PR贴":
+        samples = list(
+            db.scalars(
+                select(InsertionLanguageSample).order_by(
+                    InsertionLanguageSample.use_count.asc(),
+                    InsertionLanguageSample.last_used_at.asc().nullsfirst(),
+                    InsertionLanguageSample.sample_id.asc(),
+                )
+            ).all()
+        )
+        if samples:
+            # Prefer team templates / matching carrier, rotating among least-used pool
+            pool = samples[: max(3, min(6, len(samples)))]
+            chosen_sample = rng.choice(pool)
+            insertion_sample = {
+                "sample_id": chosen_sample.sample_id,
+                "brand_source": chosen_sample.brand_source,
+                "is_team_template": chosen_sample.is_team_template,
+                "excerpt": chosen_sample.excerpt,
+                "mention_pattern": chosen_sample.mention_pattern,
+                "mention_position": chosen_sample.mention_position,
+                "tone": chosen_sample.tone,
+                "reusable_rule": chosen_sample.reusable_rule,
+                "avoid": chosen_sample.avoid,
+            }
+
+    # Skill MEM-3: fetch recent non-deleted PostMemory excerpts & extracted facts for this account
+    memory_context: list[str] = []
+    if persona.account_id:
+        mems = list(
+            db.scalars(
+                select(PostMemory)
+                .where(
+                    PostMemory.account_id == persona.account_id,
+                    PostMemory.is_deleted.is_(False),
+                )
+                .order_by(PostMemory.created_at.desc())
+                .limit(5)
+            ).all()
+        )
+        for m in mems:
+            fact_str = f" | facts={m.extracted_facts}" if m.extracted_facts else ""
+            memory_context.append(f"[{m.source_type}] {m.body[:120]}{fact_str}")
+
+    cross_mechanisms = list((skeleton_case.assessment or {}).get("cross_mechanisms") or [])
+
     # GEN-10: profile-card 资料卡内容一律虚构，标 is_concept=True
     is_concept = req.genre == "profile-card"
 
@@ -439,4 +516,7 @@ def build_generation_plan(
         weekly_pr_used=weekly_pr_used,
         elements=elements,
         inherited_constraints=dedup_constraints,
+        insertion_sample=insertion_sample,
+        cross_mechanisms=cross_mechanisms,
+        memory_context=memory_context,
     )

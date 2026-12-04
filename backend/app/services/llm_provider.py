@@ -37,6 +37,52 @@ class LLMProvider(ABC):
         """Return mapping element_id -> grounded text span (or None if not grounded)."""
         raise NotImplementedError
 
+    @abstractmethod
+    def regenerate_part(
+        self,
+        *,
+        body: str,
+        asset_payload: dict[str, Any] | None,
+        scope: str,
+        instruction: str,
+        brand: Brand,
+        persona: Persona,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """PRD-v5.1 REVIEW-3: Partially regenerate hook/ending/brand_line/chat_dialogue or full body."""
+        raise NotImplementedError
+
+    def humanize_draft(
+        self,
+        draft: GeneratedDraft,
+        plan: GenerationPlan,
+        brand: Brand,
+        persona: Persona,
+    ) -> tuple[GeneratedDraft, bool]:
+        """Duet-Threads-2026-11-25 threads-humanizer pass. Returns (draft, applied)."""
+        return draft, False
+
+    def draft_comment_reply(
+        self,
+        *,
+        post_body: str,
+        comment_text: str,
+        is_skepticism: bool,
+        asking_where_met: bool,
+        comment_angles: list[str],
+        brand: Brand | None,
+        persona: Persona | None,
+    ) -> str:
+        """PRD-v5.1 ENGAGE-2 & ENGAGE-4: Draft a persona-aligned reply without fabricating facts or hard-selling."""
+        raise NotImplementedError
+
+    def check_semantic_contradictions(
+        self,
+        draft_body: str,
+        memories: list[dict[str, Any]],
+    ) -> list[dict[str, str]]:
+        """MEM-4 semantic layer: Detect subtle factual contradictions beyond regex rules."""
+        return []
+
 
 def _apply_persona_casing(text: str, persona: Persona) -> str:
     casing = (persona.writing_style or {}).get("casing")
@@ -302,6 +348,66 @@ class RuleBasedMockLLMProvider(LLMProvider):
 
         return results
 
+    def regenerate_part(
+        self,
+        *,
+        body: str,
+        asset_payload: dict[str, Any] | None,
+        scope: str,
+        instruction: str,
+        brand: Brand,
+        persona: Persona,
+    ) -> tuple[str, dict[str, Any] | None]:
+        lines = [ln for ln in body.splitlines() if ln.strip()]
+        if not lines:
+            lines = [body]
+        note_suffix = f" ({instruction.strip()})" if instruction.strip() else ""
+        if scope == "hook":
+            lines[0] = f"almost skipped going out tonight, glad i didn't{note_suffix}."
+        elif scope == "ending":
+            lines[-1] = f"anyway, best unplanned evening i've had in months."
+        elif scope == "brand_line":
+            mid = max(1, len(lines) // 2)
+            lines.insert(mid, f"we connected on {brand.name.lower()} over a super specific shared hobby.")
+        elif scope == "chat_dialogue" and asset_payload and isinstance(asset_payload.get("messages"), list):
+            new_payload = dict(asset_payload)
+            msgs = list(new_payload["messages"])
+            if msgs:
+                msgs[-1] = {"sender": "them", "text": "deal. i'll grab the corner table at 7."}
+            new_payload["messages"] = msgs
+            return _apply_persona_casing("\n\n".join(lines), persona), new_payload
+        else:  # full
+            lines = [
+                "told someone i only had one free evening before leaving town.",
+                "zero vague back-and-forth. he sent a time, a spot, and a backup plan.",
+                "turns out effort is actually really simple.",
+            ]
+        return _apply_persona_casing("\n\n".join(lines), persona), asset_payload
+
+    def draft_comment_reply(
+        self,
+        *,
+        post_body: str,
+        comment_text: str,
+        is_skepticism: bool,
+        asking_where_met: bool,
+        comment_angles: list[str],
+        brand: Brand | None,
+        persona: Persona | None,
+    ) -> str:
+        style = (persona.writing_style or {}) if persona else {}
+        lowercase_mode = style.get("casing") == "all_lowercase"
+        if is_skepticism:
+            reply = "haha fair enough, i promise it's just my very chaotic real week."
+        elif asking_where_met:
+            alias = brand.approved_aliases[0] if (brand and brand.approved_aliases) else (brand.name if brand else "Duet")
+            reply = f"we matched on {alias} last month, mostly bonded over super specific hobbies first."
+        else:
+            reply = "right?? honestly didn't expect that part to happen either."
+        if not lowercase_mode and reply:
+            reply = reply[0].upper() + reply[1:]
+        return _apply_persona_casing(reply, persona) if persona else reply
+
 
 class OpenAICompatibleLLMProvider(LLMProvider):
     """Production LLMProvider using OpenAI-compatible Chat Completions JSON mode."""
@@ -335,7 +441,8 @@ class OpenAICompatibleLLMProvider(LLMProvider):
 
     def generate_draft(self, plan: GenerationPlan, brand: Brand, persona: Persona) -> GeneratedDraft:
         system_prompt = (
-            "You are a native Threads content writer following PRD-v3 and doc/case-library.md rules. "
+            "You are a native Threads content writer strictly following PRD-v5.1 and Duet-Threads-2026-11-25 "
+            "(brand-first-content + threads-humanizer).\n"
             "Return ONLY a valid JSON object matching this exact schema:\n"
             "{\n"
             '  "body": "string (<= 500 chars, natural Threads post, no brand name in first sentence)",\n'
@@ -348,22 +455,30 @@ class OpenAICompatibleLLMProvider(LLMProvider):
             '  "downgrade_reason": "string or null",\n'
             '  "comment_angles": ["at least 3 concise Chinese or English comment angles"]\n'
             "}\n"
-            "Strict constraints:\n"
+            "Strict constraints (2026-11-25 Duet Boundary + Threads Humanizer):\n"
             "1. Never copy 5+ consecutive words from any reference case.\n"
-            "2. Never put the brand name in the first sentence. If embed_carrier is '界面', NEVER mention brand name in body.\n"
-            "3. Never default to repetitive phrasing like 'the guy from Duet' or 'the girl from Duet'.\n"
-            "4. Never mention forbidden competitors (Hinge, Tinder, Bumble, Raya, Coffee Meets Bagel).\n"
-            "5. Avoid AI clichés (delve, testament, landscape, tapestry, game-changer, seamlessly, in a world where).\n"
-            "6. If post_type is 'PR贴', include fit_point naturally and follow 'compatibility first, then meeting'."
+            "2. Never put the brand name in the first sentence. If embed_carrier is '界面', NEVER mention brand name or alias in body.\n"
+            "3. Never default to repetitive phrasing like 'the guy from Duet' or 'the girl from Duet'. Follow plan.insertion_sample pattern when provided.\n"
+            "4. Never mention forbidden competitors (Hinge, Tinder, Bumble, Raya, Coffee Meets Bagel) or brand.banned_phrases.\n"
+            "5. DUET 2026-11-25 BOUNDARY: Express soul compatibility, shared specific interest, or feeling truly understood through concrete details/dialogue/actions. NEVER invent Match Quiz, Dating Quiz, compatibility scores, or special matching algorithms.\n"
+            "6. Humanizer voice: Start straight in action/contradiction/emotion, leave natural breathing room in context, mix short and long sentences, allow one small vivid detail, end on emotional aftertaste (NEVER moralize or summarize a lesson).\n"
+            "7. Respect plan.memory_context so nothing contradicts what this account has previously posted.\n"
+            "8. Strictly follow persona.writing_style (e.g., if casing is 'all_lowercase', use ZERO uppercase English letters; if 'sentence_case', use normal capitalization) and NEVER touch any topic in persona.must_avoid."
         )
         user_prompt = json.dumps(
             {
                 "plan": plan.model_dump(),
                 "brand": {
                     "name": brand.name,
+                    "core_message": brand.core_message,
+                    "value_explanation": brand.value_explanation,
+                    "key_difference": brand.key_difference,
                     "tone": brand.brand_tone,
                     "dos": brand.dos,
                     "donts": brand.donts,
+                    "banned_phrases": brand.banned_phrases,
+                    "approved_aliases": brand.approved_aliases,
+                    "forbidden_source_patterns": brand.forbidden_source_patterns,
                     "forbidden_competitors": brand.forbidden_competitors,
                     "verified_features": brand.verified_features,
                     "visual_assets": brand.visual_assets,
@@ -371,6 +486,8 @@ class OpenAICompatibleLLMProvider(LLMProvider):
                 "persona": {
                     "name": persona.name,
                     "backstory": persona.backstory,
+                    "personality_traits": persona.personality_traits,
+                    "tone_instructions": persona.tone_instructions,
                     "writing_style": persona.writing_style,
                     "must_avoid": persona.must_avoid_topics,
                 },
@@ -406,20 +523,139 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         flagged_phrases: list[str],
     ) -> GeneratedDraft:
         system_prompt = (
-            "Rewrite the Threads draft to remove AI-sounding phrasing while STRICTLY preserving the story "
-            "skeleton node order, persona style, and fit_point. Return strict JSON: {body}."
+            "You are executing the Duet-Threads-2026-11-25 threads-humanizer polish pass.\n"
+            "Rewrite the Threads draft so it sounds like a real specific person casually posting right after it happened.\n"
+            "MUST NOT CHANGE: confirmed facts, timeline, hook/contrast, persona casing habit, brand boundaries, and verbatim fit_point.\n"
+            "HUMANIZER RULES:\n"
+            "- Remove AI patterns ('It's not X, it's Y', 'Plot twist:', 'The lesson?', symmetric 3-part lists, forced 'what do you think?', preachy endings).\n"
+            "- Keep irregular sentence rhythm (mix short fragments with natural sentences) and let the ending linger in emotion/aftertaste.\n"
+            "- NEVER invent Match Quiz, Dating Quiz, compatibility scores, or unverified features.\n"
+            "- Keep body <= 500 chars. Return strict JSON: {\"body\": string}."
         )
         user_prompt = json.dumps(
             {
                 "original_body": draft.body,
                 "flagged_phrases": flagged_phrases,
+                "post_type": plan.post_type,
+                "embed_carrier": plan.embed_carrier,
                 "fit_point": plan.fit_point,
+                "brand_name": brand.name,
+                "approved_aliases": brand.approved_aliases,
+                "personality_traits": persona.personality_traits,
+                "tone_instructions": persona.tone_instructions,
                 "writing_style": persona.writing_style,
+                "must_avoid": persona.must_avoid_topics,
             },
             ensure_ascii=False,
         )
         data = self._call_json(system_prompt, user_prompt)
         return draft.model_copy(update={"body": str(data.get("body", draft.body)).strip()})
+
+    def humanize_draft(
+        self,
+        draft: GeneratedDraft,
+        plan: GenerationPlan,
+        brand: Brand,
+        persona: Persona,
+    ) -> tuple[GeneratedDraft, bool]:
+        """Run mandatory threads-humanizer polish on live LLM drafts before QC."""
+        polished = self.rewrite_reduce_ai_flavor(draft, plan, brand, persona, [])
+        return polished, True
+
+    def draft_comment_reply(
+        self,
+        *,
+        post_body: str,
+        comment_text: str,
+        is_skepticism: bool,
+        asking_where_met: bool,
+        comment_angles: list[str],
+        brand: Brand | None,
+        persona: Persona | None,
+    ) -> str:
+        system_prompt = (
+            "You are replying to a comment under your own Threads post (PRD-v5.1 ENGAGE-2 & ENGAGE-4).\n"
+            "Rules:\n"
+            "1. Match the persona's tone and exact capitalization habit (writing_style.casing).\n"
+            "2. NEVER fabricate new life events or experiences not in post_body.\n"
+            "3. NEVER hard-sell the brand. Only mention the brand briefly (using approved_aliases or brand_name) if asking_where_met is true.\n"
+            "4. NEVER use banned_phrases, forbidden_competitors, or AI clichés.\n"
+            "5. Keep the reply short, casual, and under 220 characters. Return strict JSON: {\"reply\": string}."
+        )
+        user_prompt = json.dumps(
+            {
+                "post_body": post_body,
+                "comment_text": comment_text,
+                "is_skepticism": is_skepticism,
+                "asking_where_met": asking_where_met,
+                "expected_comment_angles": comment_angles,
+                "brand_name": brand.name if brand else None,
+                "approved_aliases": (brand.approved_aliases or []) if brand else [],
+                "banned_phrases": (brand.banned_phrases or []) if brand else [],
+                "forbidden_competitors": (brand.forbidden_competitors or []) if brand else [],
+                "persona": {
+                    "name": persona.name,
+                    "tone_instructions": persona.tone_instructions,
+                    "writing_style": persona.writing_style,
+                    "must_avoid": persona.must_avoid_topics,
+                }
+                if persona
+                else None,
+            },
+            ensure_ascii=False,
+        )
+        data = self._call_json(system_prompt, user_prompt)
+        reply = str(data.get("reply") or "").strip()
+        if not reply:
+            return RuleBasedMockLLMProvider().draft_comment_reply(
+                post_body=post_body,
+                comment_text=comment_text,
+                is_skepticism=is_skepticism,
+                asking_where_met=asking_where_met,
+                comment_angles=comment_angles,
+                brand=brand,
+                persona=persona,
+            )
+        return _apply_persona_casing(reply, persona) if persona else reply
+
+    def check_semantic_contradictions(
+        self,
+        draft_body: str,
+        memories: list[dict[str, Any]],
+    ) -> list[dict[str, str]]:
+        """MEM-4 semantic layer: Use live LLM to catch subtle factual/timeline contradictions with past posts."""
+        if not memories or not draft_body.strip():
+            return []
+        system_prompt = (
+            "You are a strict fact-consistency checker for a Threads persona account (MEM-4).\n"
+            "Compare draft_body against past_memories (including deleted posts). "
+            "ONLY flag clear factual, preference, allergy, timeline, or life-detail contradictions "
+            "(e.g., previously said allergic to seafood vs now eating oysters; previously said broke up last week vs single for 3 years).\n"
+            "Do NOT flag normal new stories or unrelated dates.\n"
+            "Return strict JSON: {\"conflicts\": [{\"memory_id\": str, \"previous_fact\": str, \"draft_fact\": str, \"source_excerpt\": str}]}. "
+            "If there are no clear contradictions, return {\"conflicts\": []}."
+        )
+        user_prompt = json.dumps(
+            {"draft_body": draft_body, "past_memories": memories[:15]},
+            ensure_ascii=False,
+        )
+        try:
+            data = self._call_json(system_prompt, user_prompt)
+            raw = data.get("conflicts") or []
+            if not isinstance(raw, list):
+                return []
+            return [
+                {
+                    "memory_id": str(item.get("memory_id", "")),
+                    "previous_fact": str(item.get("previous_fact", "")),
+                    "draft_fact": str(item.get("draft_fact", "")),
+                    "source_excerpt": str(item.get("source_excerpt", ""))[:120],
+                }
+                for item in raw
+                if isinstance(item, dict) and item.get("previous_fact") and item.get("draft_fact")
+            ]
+        except Exception:
+            return []
 
     def verify_element_grounding(self, draft: GeneratedDraft, plan: GenerationPlan) -> dict[str, str | None]:
         system_prompt = (
@@ -436,6 +672,43 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         )
         data = self._call_json(system_prompt, user_prompt)
         return {r.element_id: data.get(r.element_id) for r in draft.references}
+
+    def regenerate_part(
+        self,
+        *,
+        body: str,
+        asset_payload: dict[str, Any] | None,
+        scope: str,
+        instruction: str,
+        brand: Brand,
+        persona: Persona,
+    ) -> tuple[str, dict[str, Any] | None]:
+        system_prompt = (
+            "You are revising a Threads draft per reviewer feedback (PRD-v5.1 REVIEW-3). "
+            "Only revise the requested scope ('hook', 'ending', 'brand_line', 'chat_dialogue', or 'full') "
+            "while keeping all other facts, brand rules, and persona writing_style intact. "
+            "Return strict JSON: {\"body\": string, \"asset_payload\": object or null}. Body must be <= 500 chars."
+        )
+        user_prompt = json.dumps(
+            {
+                "scope": scope,
+                "reviewer_instruction": instruction,
+                "current_body": body,
+                "current_asset_payload": asset_payload,
+                "brand_name": brand.name,
+                "brand_banned_phrases": brand.banned_phrases,
+                "persona": {
+                    "name": persona.name,
+                    "writing_style": persona.writing_style,
+                    "must_avoid": persona.must_avoid_topics,
+                },
+            },
+            ensure_ascii=False,
+        )
+        data = self._call_json(system_prompt, user_prompt)
+        new_body = str(data.get("body") or body).strip()
+        new_asset = data.get("asset_payload", asset_payload)
+        return new_body, new_asset
 
 
 def get_llm_provider() -> LLMProvider:

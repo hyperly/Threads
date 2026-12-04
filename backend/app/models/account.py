@@ -5,7 +5,7 @@ from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
-from app.models.types import JSONBCompat
+from app.models.types import EncryptedText, JSONBCompat
 
 
 def utcnow() -> datetime:
@@ -23,9 +23,14 @@ class Account(Base):
     handle: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     display_name: Mapped[str] = mapped_column(String(128), nullable=False)
     avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
-    oauth_access_token: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    oauth_access_token: Mapped[str] = mapped_column(EncryptedText(), nullable=False, default="")
     oauth_token_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="ACTIVE")
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="日常号")  # 日常号 | PR号
+    tester_invite_status: Mapped[str] = mapped_column(String(32), nullable=False, default="已接受")  # 未邀请 | 已邀请 | 已接受
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="America/New_York")
+    brand_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_permission_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False

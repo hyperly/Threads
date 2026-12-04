@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.account import Account, Persona
 from app.models.candidate import Candidate
 from app.models.case import CaseElement, ReferenceCase
 from app.models.publish import PublishTask
@@ -17,6 +18,7 @@ from app.schemas.review import (
     ReviewFlags,
     ReviewLeftColumn,
     ReviewMiddleColumn,
+    ReviewPersonaView,
     ReviewReferenceCaseView,
     ReviewRightColumn,
 )
@@ -117,6 +119,24 @@ def build_review_deck(db: Session, candidate_id: str) -> ReviewDeckOut:
 
     overall_evidence = "仅首帖" if ("仅首帖" in evidence_levels or not evidence_levels) else evidence_levels[0]
 
+    persona_view: ReviewPersonaView | None = None
+    if cand.persona_id:
+        persona_obj = db.get(Persona, cand.persona_id)
+        if persona_obj is not None:
+            bound_acc = db.get(Account, persona_obj.account_id) if persona_obj.account_id else None
+            persona_view = ReviewPersonaView(
+                persona_id=persona_obj.id,
+                persona_key=persona_obj.persona_key,
+                name=persona_obj.name,
+                backstory=persona_obj.backstory,
+                personality_traits=list(persona_obj.personality_traits or []),
+                writing_style=dict(persona_obj.writing_style or {}),
+                must_avoid_topics=list(persona_obj.must_avoid_topics or []),
+                publish_policy=dict(persona_obj.publish_policy or {}),
+                bound_account_id=persona_obj.account_id,
+                bound_account_handle=bound_acc.handle if bound_acc else None,
+            )
+
     return ReviewDeckOut(
         candidate_id=cand.id,
         review_status=cand.review_status,
@@ -134,6 +154,7 @@ def build_review_deck(db: Session, candidate_id: str) -> ReviewDeckOut:
             ai_flavor_score=cand.ai_flavor_score,
         ),
         right_column=ReviewRightColumn(
+            persona=persona_view,
             element_breakdown=element_breakdown,
             inherited_constraints_check=constraints_check,
             flags=ReviewFlags(
@@ -144,8 +165,45 @@ def build_review_deck(db: Session, candidate_id: str) -> ReviewDeckOut:
                 downgrade_reason=cand.downgrade_reason,
             ),
             gate_warnings=list(gate_report.get("warnings", [])),
+            gate_passed=bool(gate_report.get("passed", cand.review_status != "GATE_BLOCKED")),
+            gate_checks=list(gate_report.get("checks", [])),
+            self_audit_11=list(gate_report.get("self_audit_11", [])),
+            memory_conflicts=[
+                c
+                for c in (gate_report.get("checks") or [])
+                if str(c.get("rule_id", "")).startswith("MEM-4") and not c.get("passed", True)
+            ],
+            ai_flavor_score_100=int(gate_report.get("ai_flavor_score_100", round(cand.ai_flavor_score * 100))),
+            ai_flavor_breakdown=list(gate_report.get("ai_flavor_breakdown", [])),
+            brand_substitution_check=cand.brand_substitution_check or gate_report.get("brand_substitution_check"),
+            brand_version=cand.brand_version,
+            version_history=list(cand.version_history or []),
         ),
     )
+
+
+def validate_persona_account_binding(
+    db: Session,
+    cand: Candidate,
+    target_account_id: str | None,
+    *,
+    allow_mismatch: bool,
+) -> None:
+    """Block accidental cross-account publishing when Candidate's Persona is bound to another Account."""
+    if not target_account_id or not cand.persona_id or allow_mismatch:
+        return
+    persona_obj = db.get(Persona, cand.persona_id)
+    if persona_obj is None or not persona_obj.account_id:
+        return
+    if persona_obj.account_id != target_account_id:
+        bound_acc = db.get(Account, persona_obj.account_id)
+        target_acc = db.get(Account, target_account_id)
+        bound_label = bound_acc.handle if bound_acc else persona_obj.account_id
+        target_label = target_acc.handle if target_acc else target_account_id
+        raise ValueError(
+            f"人设与发布账号不一致：当前内容按人设「{persona_obj.name}」（绑定账号 {bound_label}）生成，"
+            f"不能直接发布至 {target_label}。如确需跨账号发布，请勾选确认跨账号发布。"
+        )
 
 
 def approve_candidate(
@@ -153,27 +211,53 @@ def approve_candidate(
     candidate_id: str,
     req: ApproveCandidateRequest,
 ) -> tuple[Candidate, PublishTask | None]:
-    """RV-3: Approve candidate (enforcing product check confirmation when required)."""
+    """RV-3 & Persona-Account Guard: Approve candidate."""
 
     cand = db.get(Candidate, candidate_id)
     if cand is None:
         raise KeyError(f"Candidate '{candidate_id}' not found")
 
+    if cand.review_status == "GATE_BLOCKED":
+        raise ValueError("门禁未通过（GATE_BLOCKED），请先在审核台修改文案并重新通过全部检测后再批准")
+
     if cand.needs_product_check and not req.product_check_confirmed:
         raise ValueError("RV-3 阻断：该候选涉及未确认的产品功能，必须先勾选人工核对真实产品功能")
+
+    chosen_account_id = req.account_id or cand.account_id
+    if req.schedule_publish:
+        validate_persona_account_binding(
+            db, cand, chosen_account_id, allow_mismatch=req.allow_account_mismatch
+        )
 
     cand.product_check_confirmed = req.product_check_confirmed or cand.product_check_confirmed
     cand.review_status = "APPROVED"
 
     task: PublishTask | None = None
     if req.schedule_publish:
-        task = PublishTask(
-            candidate_id=cand.id,
-            account_id=cand.account_id,
-            scheduled_at=req.scheduled_at or datetime.now(timezone.utc),
-            status="SCHEDULED",
-        )
-        db.add(task)
+        idem_key = f"pub-{cand.id}"
+        existing_task = db.scalar(select(PublishTask).where(PublishTask.idempotency_key == idem_key))
+        if existing_task is not None:
+            task = existing_task
+        else:
+            persona_obj = db.get(Persona, cand.persona_id) if cand.persona_id else None
+            base_time = req.scheduled_at or datetime.now(timezone.utc)
+            jitter = 0
+            if req.scheduled_at is not None:
+                import random
+
+                jitter = random.choice([-7, -5, -3, 3, 5, 7, 9, 11])
+                base_time = base_time + timedelta(minutes=jitter)
+            task = PublishTask(
+                candidate_id=cand.id,
+                account_id=chosen_account_id,
+                idempotency_key=idem_key,
+                scheduled_at=base_time,
+                jitter_minutes=jitter,
+                brand_version=cand.brand_version,
+                persona_version=persona_obj.version if persona_obj else None,
+                status="SCHEDULED",
+            )
+            db.add(task)
 
     db.commit()
     db.refresh(cand)
@@ -223,3 +307,164 @@ def reject_candidate(
     db.commit()
     db.refresh(cand)
     return cand, suggestion_triggered
+
+
+def _rerun_qc_for_candidate(
+    db: Session,
+    cand: Candidate,
+    *,
+    llm_provider=None,
+) -> dict:
+    """Re-run full L1-L4 QC pipeline on an edited or regenerated Candidate."""
+    from app.models.brand import Brand
+    from app.schemas.generation import GeneratedDraft, GenerationPlan, ReferenceAttribution
+    from app.services.asset_renderer import AssetRenderer
+    from app.services.llm_provider import get_llm_provider
+    from app.services.quality_gate import run_quality_gate_pipeline
+
+    persona = db.get(Persona, cand.persona_id) if cand.persona_id else db.scalar(select(Persona))
+    brand_id = (persona.brand_id if persona else None) or "duet-us"
+    brand = db.get(Brand, brand_id) or db.scalar(select(Brand))
+    if brand is None or persona is None:
+        return cand.gate_report or {}
+
+    refs_raw = list(cand.references_data or [])
+    skeleton_cid = next((r.get("case_id") for r in refs_raw if r.get("slot") == "骨架" and r.get("case_id")), None)
+    if not skeleton_cid and refs_raw:
+        skeleton_cid = refs_raw[0].get("case_id") or "TH-DATING-005"
+
+    plan = GenerationPlan(
+        plan_id=f"recheck-{cand.id[:8]}",
+        brand_id=brand.brand_id,
+        persona_id=persona.id,
+        persona_key=persona.persona_key,
+        account_id=cand.account_id,
+        genre=cand.genre,  # type: ignore[arg-type]
+        topic="review-edit",
+        skeleton_case_id=skeleton_cid or "TH-DATING-005",
+        skeleton_usage_scope="主体",
+        skeleton_valence="正向",
+        skeleton_insertion="允许",
+        post_type=cand.post_type,  # type: ignore[arg-type]
+        embed_carrier=cand.embed_carrier,  # type: ignore[arg-type]
+        fit_point=cand.fit_point,
+        is_concept=cand.is_concept,
+        weekly_pr_cap=4,
+        weekly_pr_used=0,
+        elements=[],
+        inherited_constraints=list(cand.inherited_constraints or []),
+    )
+    draft = GeneratedDraft(
+        body=cand.body,
+        asset_payload=cand.asset_payload,
+        embed_carrier=cand.embed_carrier,  # type: ignore[arg-type]
+        fit_point=cand.fit_point,
+        references=[ReferenceAttribution.model_validate(r) for r in refs_raw],
+        is_concept=cand.is_concept,
+        needs_product_check=cand.needs_product_check,
+        downgrade_reason=cand.downgrade_reason,
+        comment_angles=list(cand.comment_angles or []),
+    )
+
+    provider = llm_provider or get_llm_provider()
+    final_draft, report = run_quality_gate_pipeline(db, draft, plan, brand, persona, provider)
+    cand.body = final_draft.body
+    cand.references_data = [r.model_dump() for r in final_draft.references]
+    cand.ai_flavor_score = report.ai_flavor_score
+    cand.gate_report = report.model_dump()
+    cand.brand_substitution_check = report.brand_substitution_check
+    cand.review_status = "PENDING_REVIEW" if report.passed else "GATE_BLOCKED"
+
+    if cand.genre in {"chat-log", "profile-card"} and cand.asset_payload:
+        try:
+            cand.rendered_asset_url = AssetRenderer().render(cand.genre, cand.asset_payload)  # type: ignore[arg-type]
+        except Exception:
+            pass
+    return cand.gate_report
+
+
+def edit_candidate_content(
+    db: Session,
+    candidate_id: str,
+    body: str,
+    asset_payload: dict | None,
+    edit_note: str,
+) -> Candidate:
+    """PRD-v5.1 REVIEW-3: Save previous version to version_history, apply edit, and auto re-run QC."""
+    cand = db.get(Candidate, candidate_id)
+    if cand is None:
+        raise KeyError(f"Candidate '{candidate_id}' not found")
+
+    history = list(cand.version_history or [])
+    history.append(
+        {
+            "version": len(history) + 1,
+            "action": "edit",
+            "note": edit_note,
+            "body": cand.body,
+            "asset_payload": cand.asset_payload,
+            "ai_flavor_score": cand.ai_flavor_score,
+            "saved_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    cand.version_history = history
+    cand.body = body.strip()
+    if asset_payload is not None:
+        cand.asset_payload = asset_payload
+
+    _rerun_qc_for_candidate(db, cand)
+    db.commit()
+    db.refresh(cand)
+    return cand
+
+
+def regenerate_candidate_content(
+    db: Session,
+    candidate_id: str,
+    scope: str,
+    instruction: str,
+) -> Candidate:
+    """PRD-v5.1 REVIEW-3: Partially or fully regenerate candidate, preserve history, and auto re-run QC."""
+    from app.models.brand import Brand
+    from app.services.llm_provider import get_llm_provider
+
+    cand = db.get(Candidate, candidate_id)
+    if cand is None:
+        raise KeyError(f"Candidate '{candidate_id}' not found")
+
+    persona = db.get(Persona, cand.persona_id) if cand.persona_id else db.scalar(select(Persona))
+    brand = db.get(Brand, (persona.brand_id if persona else None) or "duet-us") or db.scalar(select(Brand))
+    if brand is None or persona is None:
+        raise ValueError("缺少关联的品牌包或人设配置")
+
+    history = list(cand.version_history or [])
+    history.append(
+        {
+            "version": len(history) + 1,
+            "action": f"regenerate:{scope}",
+            "note": instruction or f"局部/整条重生成 ({scope})",
+            "body": cand.body,
+            "asset_payload": cand.asset_payload,
+            "ai_flavor_score": cand.ai_flavor_score,
+            "saved_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    cand.version_history = history
+
+    provider = get_llm_provider()
+    new_body, new_asset = provider.regenerate_part(
+        body=cand.body,
+        asset_payload=cand.asset_payload,
+        scope=scope,
+        instruction=instruction,
+        brand=brand,
+        persona=persona,
+    )
+    cand.body = new_body
+    if new_asset is not None:
+        cand.asset_payload = new_asset
+
+    _rerun_qc_for_candidate(db, cand, llm_provider=provider)
+    db.commit()
+    db.refresh(cand)
+    return cand

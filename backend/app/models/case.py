@@ -95,3 +95,26 @@ class CaseAdmissionAudit(Base):
     override_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     operator: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class InsertionLanguageSample(Base):
+    """Duet-Threads-2026-11-25 INSERTION LANGUAGE LIBRARY (21 samples: real competitor samples + team templates)."""
+
+    __tablename__ = "insertion_language_samples"
+
+    sample_id: Mapped[str] = mapped_column(String(32), primary_key=True)  # e.g. IL-001 .. IL-021
+    brand_source: Mapped[str] = mapped_column(String(64), nullable=False, default="Duet")
+    is_team_template: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    author: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    published_label: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    excerpt: Mapped[str] = mapped_column(Text, nullable=False)
+    mention_pattern: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    mention_position: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    tone: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    why_natural: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    reusable_rule: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    avoid: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    use_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

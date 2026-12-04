@@ -1,3 +1,4 @@
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -10,9 +11,10 @@ from app.schemas.generation import (
     GenerationExecuteResponse,
     GenerationPlan,
     GenerationPlanRequest,
+    GenerationVariantsRequest,
 )
 from app.services.assembly import build_generation_plan
-from app.services.generation_service import execute_generation_plan
+from app.services.generation_service import execute_generation_plan, generate_multiple_variants
 
 router = APIRouter(tags=["generations-and-candidates"])
 
@@ -41,18 +43,56 @@ def run_generation(
         return execute_generation_plan(db, req)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        if code == 402:
+            detail = "LLM 调用失败 (402 Payment Required)：当前 DeepSeek API Key 余额不足。请充值、更换 Key，或在 backend/.env 中将 LLM_PROVIDER 改为 mock。"
+        else:
+            detail = f"LLM 上游接口返回 HTTP {code}: {exc.response.text[:200]}"
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail) from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"LLM 网络请求失败或超时: {exc}",
+        ) from exc
+
+
+@router.post("/generations/variants")
+def generate_variants(
+    req: GenerationVariantsRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """PRD-v5.1 GEN-5: 一次生成 2–3 个不同变体并全部过 QC 门禁。"""
+
+    try:
+        variants = generate_multiple_variants(db, req)
+        return {"variant_count": len(variants), "variants": variants}
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        detail = (
+            "LLM 调用失败 (402 Payment Required)：API Key 余额不足。"
+            if code == 402
+            else f"LLM 上游接口返回 HTTP {code}: {exc.response.text[:200]}"
+        )
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail) from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"LLM 网络请求失败: {exc}") from exc
 
 
 @router.get("/candidates/pending", response_model=list[CandidateOut])
 def list_pending_candidates(
     limit: int = Query(default=50, ge=1, le=200),
+    include_blocked: bool = Query(default=False, description="是否包含门禁阻断/需人工改写 (GATE_BLOCKED) 的候选稿"),
     db: Session = Depends(get_db),
 ) -> list[Candidate]:
-    """获取待人工审核的 Candidate 列表。"""
+    """获取待人工审核的 Candidate 列表（可选包含需人工改写的 GATE_BLOCKED 候选）。"""
 
+    statuses = ["PENDING_REVIEW", "GATE_BLOCKED"] if include_blocked else ["PENDING_REVIEW"]
     stmt = (
         select(Candidate)
-        .where(Candidate.review_status == "PENDING_REVIEW")
+        .where(Candidate.review_status.in_(statuses))
         .order_by(Candidate.created_at.desc())
         .limit(limit)
     )

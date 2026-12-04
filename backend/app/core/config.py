@@ -42,5 +42,16 @@ class Settings(BaseSettings):
     threads_access_token: str = ""
     threads_publish_dry_run: bool = True
 
+    # Background scheduler (due publish tasks, token refresh, daily followers, D1/D3/D7 insights)
+    enable_background_scheduler: bool = True
+    scheduler_interval_seconds: int = 30
+
+    # Symmetric encryption secret for database credentials (accounts.oauth_access_token, meta_app_configs.threads_app_secret)
+    app_encryption_key: str = "threads-core-local-dev-encryption-key-change-in-prod"
+
+    # Case library lifecycle & retirement thresholds
+    max_case_usage_count: int = 5
+    active_case_capacity_limit: int = 100
+
 
 settings = Settings()

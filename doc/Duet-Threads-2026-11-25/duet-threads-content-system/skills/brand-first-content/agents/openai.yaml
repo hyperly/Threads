@@ -1,0 +1,4 @@
+interface:
+  display_name: "品牌优先内容入口"
+  short_description: "内容分析和生成前先读取品牌策略与人工校准规则"
+  default_prompt: "使用 $brand-first-content，先读取当前品牌策略和人工校准规则，再处理这项内容任务。"

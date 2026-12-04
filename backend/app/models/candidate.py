@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -38,6 +38,9 @@ class Candidate(Base):
     comment_angles: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
     ai_flavor_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     gate_report: Mapped[dict | None] = mapped_column(JSONBCompat, nullable=True)
+    brand_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    version_history: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
+    brand_substitution_check: Mapped[dict | None] = mapped_column(JSONBCompat, nullable=True)
     review_status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING_REVIEW")
     rejection_reason: Mapped[dict | None] = mapped_column(JSONBCompat, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

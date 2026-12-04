@@ -3,79 +3,57 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Chat Log Renderer</title>
+  <title>Duet Chat Bubbles (2026-11-10 Spec)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-      background: #f6f7fb;
+      font-family: "Helvetica Neue", "Segoe UI Light", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+      font-weight: 300;
+      background: #ffffff;
       display: flex;
       justify-content: center;
       align-items: center;
       min-height: 100vh;
-      padding: 24px;
     }
     #capture-target {
-      width: 680px;
+      width: 1080px;
+      min-height: 1350px;
       background: #ffffff;
-      border-radius: 28px;
-      box-shadow: 0 18px 50px rgba(15, 23, 42, 0.08);
-      overflow: hidden;
-      border: 1px solid #e5e7eb;
-    }
-    .header {
-      padding: 20px 26px;
-      border-bottom: 1px solid #f1f5f9;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    .header-title {
-      font-weight: 700;
-      font-size: 18px;
-      color: #0f172a;
-    }
-    .tag {
-      font-size: 13px;
-      font-weight: 600;
-      padding: 6px 12px;
-      border-radius: 999px;
-      background: #eef2ff;
-      color: #4338ca;
-    }
-    .messages {
-      padding: 26px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      justify-content: center;
+      padding: 70px 52px;
+    }
+    .messages {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
     }
     .bubble {
-      max-width: 78%;
-      padding: 14px 18px;
-      border-radius: 20px;
-      font-size: 17px;
-      line-height: 1.45;
+      max-width: 790px;
+      min-width: 154px;
+      padding: 24px 36px;
+      border-radius: 42px;
+      font-size: 43px;
+      line-height: 55px;
+      word-break: break-word;
     }
-    .bubble.me {
+    .bubble.right {
       align-self: flex-end;
-      background: var(--primary-bubble, #5B4BFF);
+      background: var(--primary-bubble, #7742EA);
       color: #ffffff;
-      border-bottom-right-radius: 6px;
     }
-    .bubble.them {
+    .bubble.left {
       align-self: flex-start;
-      background: var(--secondary-bubble, #F2F3F5);
-      color: #111827;
-      border-bottom-left-radius: 6px;
+      background: var(--secondary-bubble, #F2F1F7);
+      color: #19191D;
     }
+    .bubble.gap-same { margin-top: 12px; }
+    .bubble.gap-switch { margin-top: 24px; }
   </style>
 </head>
 <body>
   <div id="capture-target">
-    <div class="header">
-      <div class="header-title" id="brand-header">Messages</div>
-      <div class="tag" id="match-tag"></div>
-    </div>
     <div class="messages" id="messages-root"></div>
   </div>
   <script>
@@ -87,23 +65,19 @@
       if (theme.secondary_bubble_color) {
         document.documentElement.style.setProperty("--secondary-bubble", theme.secondary_bubble_color);
       }
-      const header = document.getElementById("brand-header");
-      header.textContent = data.brand_name ? `${data.brand_name} Chat` : "Messages";
-
-      const tagEl = document.getElementById("match-tag");
-      if (data.match_tag) {
-        tagEl.textContent = `Shared: ${data.match_tag}`;
-      } else {
-        tagEl.style.display = "none";
-      }
-
       const root = document.getElementById("messages-root");
       root.innerHTML = "";
+      let prevSide = null;
       (data.messages || []).forEach((m) => {
+        const side = (m.side === "left" || m.side === "right")
+          ? m.side
+          : (m.sender === "me" ? "right" : "left");
         const div = document.createElement("div");
-        div.className = "bubble " + (m.sender === "me" ? "me" : "them");
+        const gapCls = prevSide === null ? "" : (prevSide === side ? " gap-same" : " gap-switch");
+        div.className = "bubble " + side + gapCls;
         div.textContent = m.text;
         root.appendChild(div);
+        prevSide = side;
       });
     };
     if (window.__INITIAL_PAYLOAD__) {

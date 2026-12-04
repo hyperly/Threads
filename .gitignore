@@ -24,6 +24,7 @@ rendered_assets/
 # Node / Frontend
 node_modules/
 .next/
+dist/
 
 # IDE
 .vscode/

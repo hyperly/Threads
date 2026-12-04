@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import logging
+import threading
+from datetime import date, datetime, timezone
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.database import SessionLocal
+from app.models.account import Account
+from app.models.memory_engage import DailyFollowerSnapshot
+from app.models.publish import PublishTask
+from app.schemas.memory_engage import DailyFollowerRecordRequest
+from app.services.analytics import collect_due_insights, record_daily_followers
+from app.services.threads_publisher import (
+    execute_publish_task,
+    refresh_token_if_needed,
+    sanitize_error_message,
+)
+
+logger = logging.getLogger("threads.scheduler")
+
+
+def run_due_publish_tasks(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    dry_run: bool | None = None,
+) -> dict[str, int]:
+    """SCHED-1 / SCHED-4: Execute all SCHEDULED PublishTasks whose scheduled_at <= now."""
+
+    now = now or datetime.now(timezone.utc)
+    due_tasks = list(
+        db.scalars(
+            select(PublishTask)
+            .where(
+                PublishTask.status == "SCHEDULED",
+                PublishTask.is_deleted.is_(False),
+                PublishTask.scheduled_at <= now,
+            )
+            .order_by(PublishTask.scheduled_at.asc())
+        ).all()
+    )
+
+    published = 0
+    expired = 0
+    failed = 0
+    for task in due_tasks:
+        try:
+            updated = execute_publish_task(db, task.id, dry_run=dry_run, now=now)
+            if updated.status == "PUBLISHED":
+                published += 1
+            elif updated.status == "EXPIRED":
+                expired += 1
+            else:
+                failed += 1
+        except Exception as exc:
+            failed += 1
+            logger.warning("Scheduled publish task %s failed: %s", task.id, sanitize_error_message(str(exc)))
+
+    return {"due": len(due_tasks), "published": published, "expired": expired, "failed": failed}
+
+
+def run_auto_token_refresh(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    dry_run: bool | None = None,
+) -> dict[str, int]:
+    """API-3: Auto-refresh long-lived OAuth tokens expiring within 7 days."""
+
+    now = now or datetime.now(timezone.utc)
+    use_dry_run = settings.threads_publish_dry_run if dry_run is None else dry_run
+    accounts = list(
+        db.scalars(
+            select(Account).where(
+                Account.status == "ACTIVE",
+                Account.oauth_access_token != "",
+            )
+        ).all()
+    )
+
+    refreshed = 0
+    failed = 0
+    for acc in accounts:
+        try:
+            did_refresh = refresh_token_if_needed(db, acc, now=now, dry_run=use_dry_run)
+            if did_refresh:
+                db.commit()
+                refreshed += 1
+        except Exception as exc:
+            db.rollback()
+            failed += 1
+            logger.warning("Auto token refresh for %s failed: %s", acc.handle, sanitize_error_message(str(exc)))
+
+    return {"checked": len(accounts), "refreshed": refreshed, "failed": failed}
+
+
+def run_daily_follower_snapshots(
+    db: Session,
+    *,
+    snapshot_date: date | None = None,
+    dry_run: bool | None = None,
+) -> dict[str, int]:
+    """DATA-1: Ensure every ACTIVE account has a daily follower snapshot (never gaps)."""
+
+    target_date = snapshot_date or date.today()
+    accounts = list(
+        db.scalars(select(Account).where(Account.status == "ACTIVE")).all()
+    )
+    existing_account_ids = set(
+        db.scalars(
+            select(DailyFollowerSnapshot.account_id).where(
+                DailyFollowerSnapshot.snapshot_date == target_date
+            )
+        ).all()
+    )
+
+    recorded = 0
+    failed = 0
+    for acc in accounts:
+        if acc.id in existing_account_ids:
+            continue
+        try:
+            record_daily_followers(
+                db,
+                DailyFollowerRecordRequest(
+                    account_id=acc.id,
+                    snapshot_date=target_date,
+                    dry_run=dry_run,
+                ),
+            )
+            recorded += 1
+        except Exception as exc:
+            db.rollback()
+            failed += 1
+            logger.warning("Daily follower snapshot for %s failed: %s", acc.handle, sanitize_error_message(str(exc)))
+
+    return {"checked": len(accounts), "recorded": recorded, "failed": failed}
+
+
+def run_due_insights_collection(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    dry_run: bool | None = None,
+) -> dict[str, int]:
+    """DATA-2: Collect due D1 / D3 / D7 post insights snapshots."""
+
+    now = now or datetime.now(timezone.utc)
+    try:
+        res = collect_due_insights(db, dry_run=dry_run, now=now)
+        return {"collected": res.collected_count, "failed": 0}
+    except Exception as exc:
+        logger.warning("Due insights collection failed: %s", sanitize_error_message(str(exc)))
+        return {"collected": 0, "failed": 1}
+
+
+def run_scheduler_tick(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    dry_run: bool | None = None,
+) -> dict[str, Any]:
+    """Run one complete, idempotent scheduler cycle across all 4 periodic jobs."""
+
+    now = now or datetime.now(timezone.utc)
+    return {
+        "ran_at": now.isoformat(),
+        "token_refresh": run_auto_token_refresh(db, now=now, dry_run=dry_run),
+        "publish": run_due_publish_tasks(db, now=now, dry_run=dry_run),
+        "daily_followers": run_daily_follower_snapshots(db, snapshot_date=now.date(), dry_run=dry_run),
+        "insights": run_due_insights_collection(db, now=now, dry_run=dry_run),
+    }
+
+
+class BackgroundScheduler:
+    """Lightweight daemon-thread scheduler wired into FastAPI lifespan."""
+
+    def __init__(self) -> None:
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._running = False
+        self._tick_count = 0
+        self._last_tick: dict[str, Any] | None = None
+        self._last_error: str | None = None
+
+    def start(self, interval_seconds: int | None = None) -> None:
+        with self._lock:
+            if self._running:
+                return
+            self._stop_event.clear()
+            interval = max(5, int(interval_seconds or settings.scheduler_interval_seconds))
+            self._running = True
+            self._thread = threading.Thread(
+                target=self._loop,
+                args=(interval,),
+                name="threads-core-scheduler",
+                daemon=True,
+            )
+            self._thread.start()
+            logger.info("BackgroundScheduler started (interval=%ss)", interval)
+
+    def stop(self) -> None:
+        with self._lock:
+            if not self._running:
+                return
+            self._stop_event.set()
+            self._running = False
+            thread = self._thread
+            self._thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3.0)
+        logger.info("BackgroundScheduler stopped")
+
+    def _loop(self, interval_seconds: int) -> None:
+        while not self._stop_event.is_set():
+            db = SessionLocal()
+            try:
+                summary = run_scheduler_tick(db)
+                with self._lock:
+                    self._tick_count += 1
+                    self._last_tick = summary
+                    self._last_error = None
+            except Exception as exc:
+                with self._lock:
+                    self._last_error = sanitize_error_message(str(exc))
+                logger.exception("Scheduler tick error: %s", self._last_error)
+            finally:
+                db.close()
+            self._stop_event.wait(timeout=interval_seconds)
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "enabled": settings.enable_background_scheduler,
+                "running": self._running,
+                "interval_seconds": settings.scheduler_interval_seconds,
+                "tick_count": self._tick_count,
+                "last_tick": self._last_tick,
+                "last_error": self._last_error,
+            }
+
+
+scheduler = BackgroundScheduler()
