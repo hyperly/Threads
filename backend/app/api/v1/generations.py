@@ -97,3 +97,31 @@ def list_pending_candidates(
         .limit(limit)
     )
     return list(db.scalars(stmt).all())
+
+
+@router.get("/candidates", response_model=list[CandidateOut])
+def list_all_candidates(
+    review_status: str | None = Query(default=None),
+    post_type: str | None = Query(default=None),
+    genre: str | None = Query(default=None),
+    account_id: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=300),
+    db: Session = Depends(get_db),
+) -> list[Candidate]:
+    """稿件库：查询全部候选稿件（待审 / 需修改 / 已通过 / 已打回），支持多维筛选与关键词搜索。"""
+
+    stmt = select(Candidate).order_by(Candidate.created_at.desc())
+    if review_status:
+        statuses = [s.strip() for s in review_status.split(",") if s.strip()]
+        if statuses:
+            stmt = stmt.where(Candidate.review_status.in_(statuses))
+    if post_type:
+        stmt = stmt.where(Candidate.post_type == post_type)
+    if genre:
+        stmt = stmt.where(Candidate.genre == genre)
+    if account_id:
+        stmt = stmt.where(Candidate.account_id == account_id)
+    if q and q.strip():
+        stmt = stmt.where(Candidate.body.ilike(f"%{q.strip()}%"))
+    return list(db.scalars(stmt.limit(limit)).all())

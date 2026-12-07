@@ -557,6 +557,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List All Candidates
+         * @description 稿件库：查询全部候选稿件（待审 / 需修改 / 已通过 / 已打回），支持多维筛选与关键词搜索。
+         */
+        get: operations["list_all_candidates_api_v1_candidates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/candidates/{candidate_id}/review-deck": {
         parameters: {
             query?: never;
@@ -874,7 +894,7 @@ export interface paths {
         };
         /**
          * Get Overview Endpoint
-         * @description PG-01 全局总览页：待审数、今明排期、告警、各号周日常/PR 比例、Top 浏览量帖子。
+         * @description 今日概览：待审数、今明排期、告警、账号健康墙、周日常/PR 比例、7/30天趋势及热门帖子。
          */
         get: operations["get_overview_endpoint_api_v1_overview_get"];
         put?: never;
@@ -1092,6 +1112,46 @@ export interface paths {
          * @description MEM-5: 人工修正帖子记忆与提取事实。
          */
         patch: operations["update_memory_api_v1_memory__memory_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/engage/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Inbox Comments
+         * @description 互动收件箱：跨帖子汇总评论列表，支持按状态/账号/质疑筛选。
+         */
+        get: operations["list_inbox_comments_api_v1_engage_comments_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/engage/comments/{comment_id}/ignore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ignore Comment Endpoint
+         * @description 互动收件箱：将评论标记为已忽略（无需回复）。
+         */
+        post: operations["ignore_comment_endpoint_api_v1_engage_comments__comment_id__ignore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/engage/posts/{publish_task_id}/comments": {
@@ -2566,6 +2626,66 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** InboxCommentItem */
+        InboxCommentItem: {
+            /** Id */
+            id: string;
+            /** Publish Task Id */
+            publish_task_id: string;
+            /** Account Id */
+            account_id?: string | null;
+            /** Threads Post Id */
+            threads_post_id: string;
+            /** Threads Comment Id */
+            threads_comment_id: string;
+            /** Author Username */
+            author_username: string;
+            /** Comment Text */
+            comment_text: string;
+            /** Is Skepticism */
+            is_skepticism: boolean;
+            /** Status */
+            status: string;
+            /** Reply Draft */
+            reply_draft?: string | null;
+            /** Reply Qc Passed */
+            reply_qc_passed?: boolean | null;
+            /** Reply Qc Issues */
+            reply_qc_issues?: string[];
+            /** Approved By */
+            approved_by?: string | null;
+            /** Approved At */
+            approved_at?: string | null;
+            /** Replied Threads Id */
+            replied_threads_id?: string | null;
+            /** Replied At */
+            replied_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Account Handle
+             * @default
+             */
+            account_handle: string;
+            /**
+             * Post Body Preview
+             * @default
+             */
+            post_body_preview: string;
+            /**
+             * Post Type
+             * @default
+             */
+            post_type: string;
+            /**
+             * Post Genre
+             * @default
+             */
+            post_genre: string;
+        };
         /** InsightsCollectRequest */
         InsightsCollectRequest: {
             /** Publish Task Id */
@@ -2704,6 +2824,72 @@ export interface components {
             /** Required Scopes */
             required_scopes?: string[];
         };
+        /** OverviewAccountHealth */
+        OverviewAccountHealth: {
+            /** Account Id */
+            account_id: string;
+            /** Handle */
+            handle: string;
+            /** Display Name */
+            display_name: string;
+            /** Avatar Url */
+            avatar_url?: string | null;
+            /**
+             * Role
+             * @default 日常号
+             */
+            role: string;
+            /**
+             * Status
+             * @default ACTIVE
+             */
+            status: string;
+            /**
+             * Timezone
+             * @default America/New_York
+             */
+            timezone: string;
+            /**
+             * Has Token
+             * @default false
+             */
+            has_token: boolean;
+            /** Token Expires At */
+            token_expires_at?: string | null;
+            /** Token Days Left */
+            token_days_left?: number | null;
+            /**
+             * Token Health
+             * @default missing
+             * @enum {string}
+             */
+            token_health: "healthy" | "expiring" | "expired" | "missing";
+            /** Last Permission Check At */
+            last_permission_check_at?: string | null;
+            /**
+             * Keepalive Status
+             * @default never
+             * @enum {string}
+             */
+            keepalive_status: "fresh" | "stale" | "never";
+            /**
+             * Published Last 24H
+             * @default 0
+             */
+            published_last_24h: number;
+            /**
+             * Daily Quota Limit
+             * @default 50
+             */
+            daily_quota_limit: number;
+            /** Circuit Open Until */
+            circuit_open_until?: string | null;
+            /**
+             * Failed Tasks 7D
+             * @default 0
+             */
+            failed_tasks_7d: number;
+        };
         /** OverviewAccountRatio */
         OverviewAccountRatio: {
             /** Account Id */
@@ -2720,6 +2906,11 @@ export interface components {
             weekly_pr_count: number;
             /** Weekly Pr Ratio */
             weekly_pr_ratio: number;
+            /**
+             * Pr Ratio Cap
+             * @default 0.2
+             */
+            pr_ratio_cap: number;
             /** Latest Followers */
             latest_followers?: number | null;
             /** Followers Delta */
@@ -2744,6 +2935,41 @@ export interface components {
             /** Message */
             message: string;
         };
+        /** OverviewDailyTrendPoint */
+        OverviewDailyTrendPoint: {
+            /** Date */
+            date: string;
+            /**
+             * Published Count
+             * @default 0
+             */
+            published_count: number;
+            /**
+             * Daily Count
+             * @default 0
+             */
+            daily_count: number;
+            /**
+             * Pr Count
+             * @default 0
+             */
+            pr_count: number;
+            /**
+             * Views
+             * @default 0
+             */
+            views: number;
+            /**
+             * Engagement
+             * @default 0
+             */
+            engagement: number;
+            /**
+             * Followers Delta
+             * @default 0
+             */
+            followers_delta: number;
+        };
         /** OverviewDashboardResponse */
         OverviewDashboardResponse: {
             /** Pending Review Count */
@@ -2752,12 +2978,21 @@ export interface components {
             pending_comments_count: number;
             /** Published Total Count */
             published_total_count: number;
+            /**
+             * Trend Days
+             * @default 7
+             */
+            trend_days: number;
             /** Today Tomorrow Schedule */
             today_tomorrow_schedule?: components["schemas"]["OverviewScheduledItem"][];
             /** Alerts */
             alerts?: components["schemas"]["OverviewAlertItem"][];
             /** Account Ratios */
             account_ratios?: components["schemas"]["OverviewAccountRatio"][];
+            /** Account Health */
+            account_health?: components["schemas"]["OverviewAccountHealth"][];
+            /** Daily Trends */
+            daily_trends?: components["schemas"]["OverviewDailyTrendPoint"][];
             /** Top Posts By Views */
             top_posts_by_views?: components["schemas"]["PublishedPostAnalyticsItem"][];
         };
@@ -4958,6 +5193,42 @@ export interface operations {
             };
         };
     };
+    list_all_candidates_api_v1_candidates_get: {
+        parameters: {
+            query?: {
+                review_status?: string | null;
+                post_type?: string | null;
+                genre?: string | null;
+                account_id?: string | null;
+                q?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidateOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_review_deck_api_v1_candidates__candidate_id__review_deck_get: {
         parameters: {
             query?: never;
@@ -5515,7 +5786,9 @@ export interface operations {
     };
     get_overview_endpoint_api_v1_overview_get: {
         parameters: {
-            query?: never;
+            query?: {
+                trend_days?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -5529,6 +5802,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OverviewDashboardResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -5937,6 +6219,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PostMemoryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_inbox_comments_api_v1_engage_comments_get: {
+        parameters: {
+            query?: {
+                status?: string | null;
+                account_id?: string | null;
+                only_skepticism?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxCommentItem"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ignore_comment_endpoint_api_v1_engage_comments__comment_id__ignore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                comment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PostCommentOut"];
                 };
             };
             /** @description Validation Error */

@@ -1,0 +1,10 @@
+{
+  "name": "Threads 内容运营工作台",
+  "short_name": "Threads 工作台",
+  "description": "面向内容运营与审核团队的 Threads 内容生产、质检审核、排期发布与数据复盘工作台",
+  "start_url": "/review",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#4f46e5",
+  "orientation": "portrait-primary"
+}

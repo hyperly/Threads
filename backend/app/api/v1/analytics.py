@@ -103,10 +103,13 @@ def submit_review_conclusion(
 
 
 @router.get("/overview", response_model=OverviewDashboardResponse)
-def get_overview_endpoint(db: Session = Depends(get_db)) -> OverviewDashboardResponse:
-    """PG-01 全局总览页：待审数、今明排期、告警、各号周日常/PR 比例、Top 浏览量帖子。"""
+def get_overview_endpoint(
+    trend_days: int = Query(default=7, ge=7, le=30),
+    db: Session = Depends(get_db),
+) -> OverviewDashboardResponse:
+    """今日概览：待审数、今明排期、告警、账号健康墙、周日常/PR 比例、7/30天趋势及热门帖子。"""
 
-    return get_overview_dashboard(db)
+    return get_overview_dashboard(db, trend_days=trend_days)
 
 
 @router.get("/analytics/posts", response_model=PublishedPostsAnalyticsResponse)

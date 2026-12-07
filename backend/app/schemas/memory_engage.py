@@ -92,6 +92,13 @@ class PostCommentOut(BaseModel):
     created_at: datetime
 
 
+class InboxCommentItem(PostCommentOut):
+    account_handle: str = ""
+    post_body_preview: str = ""
+    post_type: str = ""
+    post_genre: str = ""
+
+
 class CommentSyncResponse(BaseModel):
     publish_task_id: str
     synced_count: int
@@ -201,9 +208,40 @@ class OverviewAccountRatio(BaseModel):
     weekly_daily_count: int
     weekly_pr_count: int
     weekly_pr_ratio: float
+    pr_ratio_cap: float = 0.20
     latest_followers: int | None = None
     followers_delta: int | None = None
     recent_views_total: int = 0
+
+
+class OverviewAccountHealth(BaseModel):
+    account_id: str
+    handle: str
+    display_name: str
+    avatar_url: str | None = None
+    role: str = "日常号"
+    status: str = "ACTIVE"
+    timezone: str = "America/New_York"
+    has_token: bool = False
+    token_expires_at: datetime | None = None
+    token_days_left: int | None = None
+    token_health: Literal["healthy", "expiring", "expired", "missing"] = "missing"
+    last_permission_check_at: datetime | None = None
+    keepalive_status: Literal["fresh", "stale", "never"] = "never"
+    published_last_24h: int = 0
+    daily_quota_limit: int = 50
+    circuit_open_until: datetime | None = None
+    failed_tasks_7d: int = 0
+
+
+class OverviewDailyTrendPoint(BaseModel):
+    date: str
+    published_count: int = 0
+    daily_count: int = 0
+    pr_count: int = 0
+    views: int = 0
+    engagement: int = 0
+    followers_delta: int = 0
 
 
 class OverviewScheduledItem(BaseModel):
@@ -220,7 +258,10 @@ class OverviewDashboardResponse(BaseModel):
     pending_review_count: int
     pending_comments_count: int
     published_total_count: int
+    trend_days: int = 7
     today_tomorrow_schedule: list[OverviewScheduledItem] = Field(default_factory=list)
     alerts: list[OverviewAlertItem] = Field(default_factory=list)
     account_ratios: list[OverviewAccountRatio] = Field(default_factory=list)
+    account_health: list[OverviewAccountHealth] = Field(default_factory=list)
+    daily_trends: list[OverviewDailyTrendPoint] = Field(default_factory=list)
     top_posts_by_views: list[PublishedPostAnalyticsItem] = Field(default_factory=list)

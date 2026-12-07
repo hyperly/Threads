@@ -303,11 +303,26 @@ export interface GateReport {
 export interface CandidateSummary {
   id: string;
   account_id: string | null;
+  persona_id?: string | null;
   genre: string;
   post_type: string;
   body: string;
+  rendered_asset_url?: string | null;
   review_status: string;
   ai_flavor_score: number;
+  needs_product_check?: boolean;
+  is_concept?: boolean;
+  gate_report?: {
+    passed?: boolean;
+    ai_flavor_score_100?: number;
+    warnings?: string[];
+    checks?: Array<{
+      rule_id: string;
+      layer: "L1" | "L2" | "L3" | "L4";
+      passed: boolean;
+      message: string;
+    }>;
+  } | null;
   created_at: string;
 }
 
@@ -1103,10 +1118,41 @@ export interface PublishedPostsAnalyticsResponse {
   items: PublishedPostAnalyticsItem[];
 }
 
+export interface OverviewAccountHealth {
+  account_id: string;
+  handle: string;
+  display_name: string;
+  avatar_url: string | null;
+  role: string;
+  status: string;
+  timezone: string;
+  has_token: boolean;
+  token_expires_at: string | null;
+  token_days_left: number | null;
+  token_health: "healthy" | "expiring" | "expired" | "missing";
+  last_permission_check_at: string | null;
+  keepalive_status: "fresh" | "stale" | "never";
+  published_last_24h: number;
+  daily_quota_limit: number;
+  circuit_open_until: string | null;
+  failed_tasks_7d: number;
+}
+
+export interface OverviewDailyTrendPoint {
+  date: string;
+  published_count: number;
+  daily_count: number;
+  pr_count: number;
+  views: number;
+  engagement: number;
+  followers_delta: number;
+}
+
 export interface OverviewDashboard {
   pending_review_count: number;
   pending_comments_count: number;
   published_total_count: number;
+  trend_days: number;
   today_tomorrow_schedule: {
     task_id: string;
     account_handle: string;
@@ -1130,15 +1176,18 @@ export interface OverviewDashboard {
     weekly_daily_count: number;
     weekly_pr_count: number;
     weekly_pr_ratio: number;
+    pr_ratio_cap: number;
     latest_followers: number | null;
     followers_delta: number | null;
     recent_views_total: number;
   }[];
+  account_health: OverviewAccountHealth[];
+  daily_trends: OverviewDailyTrendPoint[];
   top_posts_by_views: PublishedPostAnalyticsItem[];
 }
 
-export function fetchOverviewDashboard(): Promise<OverviewDashboard> {
-  return apiFetch<OverviewDashboard>("/api/v1/overview");
+export function fetchOverviewDashboard(trendDays: 7 | 30 = 7): Promise<OverviewDashboard> {
+  return apiFetch<OverviewDashboard>(`/api/v1/overview?trend_days=${trendDays}`);
 }
 
 export function fetchPublishedPostsAnalytics(params?: {
@@ -1201,6 +1250,53 @@ export function deleteMemory(memoryId: string, reason = "人工标记删除"): P
   return apiFetch<PostMemoryItem>(`/api/v1/memory/${memoryId}?reason=${encodeURIComponent(reason)}`, {
     method: "DELETE",
   });
+}
+
+export interface InboxCommentItem extends PostCommentItem {
+  account_handle: string;
+  post_body_preview: string;
+  post_type: string;
+  post_genre: string;
+}
+
+export function fetchInboxComments(params?: {
+  status?: string;
+  account_id?: string;
+  only_skepticism?: boolean;
+  limit?: number;
+}): Promise<InboxCommentItem[]> {
+  const sp = new URLSearchParams();
+  if (params?.status) sp.set("status", params.status);
+  if (params?.account_id) sp.set("account_id", params.account_id);
+  if (params?.only_skepticism) sp.set("only_skepticism", "true");
+  if (params?.limit) sp.set("limit", String(params.limit));
+  const qs = sp.toString();
+  return apiFetch<InboxCommentItem[]>(`/api/v1/engage/comments${qs ? `?${qs}` : ""}`);
+}
+
+export function ignoreComment(commentId: string): Promise<PostCommentItem> {
+  return apiFetch<PostCommentItem>(`/api/v1/engage/comments/${commentId}/ignore`, {
+    method: "POST",
+  });
+}
+
+export function fetchAllCandidates(params?: {
+  review_status?: string;
+  post_type?: string;
+  genre?: string;
+  account_id?: string;
+  q?: string;
+  limit?: number;
+}): Promise<CandidateSummary[]> {
+  const sp = new URLSearchParams();
+  if (params?.review_status) sp.set("review_status", params.review_status);
+  if (params?.post_type) sp.set("post_type", params.post_type);
+  if (params?.genre) sp.set("genre", params.genre);
+  if (params?.account_id) sp.set("account_id", params.account_id);
+  if (params?.q) sp.set("q", params.q);
+  if (params?.limit) sp.set("limit", String(params.limit));
+  const qs = sp.toString();
+  return apiFetch<CandidateSummary[]>(`/api/v1/candidates${qs ? `?${qs}` : ""}`);
 }
 
 export function fetchPostComments(publishTaskId: string): Promise<PostCommentItem[]> {

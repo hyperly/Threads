@@ -77,7 +77,25 @@ export default function CasesWorkbenchPage() {
   const [drawerUsages, setDrawerUsages] = useState<CaseUsagesResponse | null>(null);
   const [drawerLoading, setDrawerLoading] = useState(false);
 
-  // CL-1 & CL-2 Admission form
+  // CL-1 & CL-2 Visual Admission Wizard state
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
+  const [showRawJson, setShowRawJson] = useState(false);
+  const [wCaseId, setWCaseId] = useState("TH-DATING-099");
+  const [wTitleZh, setWTitleZh] = useState("示例新案例：第一次见面他记得我随口提过的书店");
+  const [wUrl, setWUrl] = useState("https://www.threads.net/@demo_user/post/099");
+  const [wAuthor, setWAuthor] = useState("@demo_user");
+  const [wFirstPost, setWFirstPost] = useState(
+    "Mentioned a tiny used bookstore once in passing on Tuesday. He planned our Saturday walk right past it.",
+  );
+  const [wForm, setWForm] = useState("短故事");
+  const [wValence, setWValence] = useState("正向");
+  const [wScope, setWScope] = useState("主体");
+  const [wCarrier, setWCarrier] = useState("文字");
+  const [wInsertion, setWInsertion] = useState("允许");
+  const [wMechanism, setWMechanism] = useState("无意提及的小偏好 → 几天后对方用具体行动回应");
+  const [wPattern, setWPattern] = useState(
+    "Casually mentioned {small_preference} on {day_1}. On {day_2} they planned {thoughtful_action}.",
+  );
   const [jsonInput, setJsonInput] = useState(JSON.stringify(SAMPLE_CASE_JSON, null, 2));
   const [cl1Result, setCl1Result] = useState<CL1CheckResult | null>(null);
   const [cl2, setCl2] = useState({
@@ -283,12 +301,77 @@ export default function CasesWorkbenchPage() {
         operator: "web-console",
       });
       setImportReport(res);
-      setMsg(
+      toast.success(
         `批量导入完成（${res.filename}）：共 ${res.total_rows} 行，新增 ${res.created} 条，更新 ${res.updated} 条，跳过 ${res.skipped} 条。`,
       );
       await loadCases();
     } catch (err) {
-      setMsg(`批量导入失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`批量导入失败：${errorMessage(err)}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const buildWizardCasePayload = (): Record<string, unknown> => {
+    if (showRawJson) {
+      return JSON.parse(jsonInput) as Record<string, unknown>;
+    }
+    const cleanId = wCaseId.trim() || `TH-CASE-${Date.now().toString().slice(-4)}`;
+    return {
+      ...SAMPLE_CASE_JSON,
+      case_id: cleanId,
+      title_zh: wTitleZh.trim(),
+      url: wUrl.trim(),
+      author: wAuthor.trim(),
+      source: {
+        ...SAMPLE_CASE_JSON.source,
+        first_post: wFirstPost.trim(),
+      },
+      tags: { form: wForm, valence: wValence },
+      usage_scope: wScope,
+      carrier: wCarrier,
+      insertion: wInsertion,
+      elements: [
+        {
+          element_id: `${cleanId}-E1`,
+          role: "故事结构",
+          mechanism: wMechanism.trim() || "结构要点",
+          pattern: wPattern.trim() || wFirstPost.trim(),
+          evidence: "首帖全文",
+        },
+      ],
+    };
+  };
+
+  const handleWizardCheckCL1 = async () => {
+    setLoading(true);
+    try {
+      const payload = buildWizardCasePayload();
+      const res = await checkCaseCL1(payload);
+      setCl1Result(res);
+      setWizardStep(2);
+      if (res.passed) {
+        toast.success("自动准入检查全部通过，请核对人工四问后提交入库");
+      } else {
+        toast.warning(`有 ${res.failed_codes.length} 项未通过自动准入检查，请查看明细`);
+      }
+    } catch (err) {
+      toast.error(`自动检查失败：${errorMessage(err)}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleWizardSubmit = async () => {
+    setLoading(true);
+    try {
+      const payload = buildWizardCasePayload();
+      const res = await submitCase({ case: payload, cl2_answers: cl2, operator: "web-console" });
+      setWizardStep(3);
+      toast.success(`案例 ${res.case.case_id} 已入库（状态：${res.case.status}）`);
+      await loadCases();
+    } catch (err) {
+      toast.error(`入库失败：${errorMessage(err)}`);
     } finally {
       setLoading(false);
     }
@@ -326,9 +409,9 @@ export default function CasesWorkbenchPage() {
             onChange={(e) => setStatusFilter(e.target.value)}
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
           >
-            <option value="ADMITTED">已入库活跃 (ADMITTED)</option>
-            <option value="ARCHIVED">已淘汰归档 (ARCHIVED)</option>
-            <option value="NEGATIVE">负例库 (NEGATIVE)</option>
+            <option value="ADMITTED">已入库活跃</option>
+            <option value="ARCHIVED">已淘汰归档</option>
+            <option value="NEGATIVE">负例库</option>
           </select>
           <select
             value={scopeFilter}
@@ -699,102 +782,305 @@ export default function CasesWorkbenchPage() {
         })()}
       </section>
 
-      {/* CL-1 + CL-2 Admission Tool */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-7">
-          <h2 className="mb-2 text-sm font-bold text-slate-800">新案例准入测试 (JSON Payload)</h2>
-          <textarea
-            rows={18}
-            value={jsonInput}
-            onChange={(e) => setJsonInput(e.target.value)}
-            className="w-full rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-xs"
-          />
-          <div className="mt-3 flex gap-2">
+      {/* 3-Step Visual Case Admission Wizard */}
+      <section className="rounded-lg border border-border bg-white p-5 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+          <div>
+            <h2 className="text-base font-bold text-foreground">新增参考案例向导</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              分步完成案例信息录入、自动准入检查与人工复读四问后入库
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            {([1, 2, 3] as const).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setWizardStep(s)}
+                className={`rounded-full px-3 py-1 font-semibold transition ${
+                  wizardStep === s
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-muted text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {s === 1 ? "1. 填写信息" : s === 2 ? "2. 准入核对" : "3. 完成入库"}
+              </button>
+            ))}
             <button
-              onClick={() => void handleRunCL1()}
-              disabled={loading}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              type="button"
+              onClick={() => {
+                if (!showRawJson) {
+                  setJsonInput(JSON.stringify(buildWizardCasePayload(), null, 2));
+                }
+                setShowRawJson((prev) => !prev);
+              }}
+              className="ml-2 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted"
             >
-              1. 执行 CL-1 十项机检
-            </button>
-            <button
-              onClick={() => void handleSubmitAdmission()}
-              disabled={loading}
-              className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-            >
-              2. 提交 CL-2 四问并入库
+              {showRawJson ? "切回表单模式" : "高级 JSON"}
             </button>
           </div>
         </div>
 
-        <div className="space-y-4 lg:col-span-5">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h3 className="mb-2 text-xs font-bold text-slate-800">CL-2 人工复读四问</h3>
-            <div className="space-y-2 text-xs text-slate-700">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={cl2.can_understand_original}
-                  onChange={(e) => setCl2({ ...cl2, can_understand_original: e.target.checked })}
-                />
-                1. 原文我能读懂吗？
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={cl2.analysis_grounded_in_archive}
-                  onChange={(e) => setCl2({ ...cl2, analysis_grounded_in_archive: e.target.checked })}
-                />
-                2. 分析的依据都能在存档里找到吗？
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={cl2.passes_safety_exclusions}
-                  onChange={(e) => setCl2({ ...cl2, passes_safety_exclusions: e.target.checked })}
-                />
-                3. 没有命中安全排除清单吗？
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={cl2.no_brand_safety_risk}
-                  onChange={(e) => setCl2({ ...cl2, no_brand_safety_risk: e.target.checked })}
-                />
-                4. 拿来学习没有品牌安全风险吗？
-              </label>
-              <label className="flex items-center gap-2 pt-1 text-amber-800">
-                <input
-                  type="checkbox"
-                  checked={cl2.route_to_negative_library}
-                  onChange={(e) => setCl2({ ...cl2, route_to_negative_library: e.target.checked })}
-                />
-                （若未全过）分流进入负例库 (CL-4)
-              </label>
+        {wizardStep === 1 && (
+          <div className="space-y-4">
+            {showRawJson ? (
+              <textarea
+                rows={14}
+                value={jsonInput}
+                onChange={(e) => setJsonInput(e.target.value)}
+                aria-label="开发者 JSON 数据"
+                className="w-full rounded-md border border-border bg-slate-50 p-3 font-mono text-xs"
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3 text-sm">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-foreground">案例编号 *</label>
+                  <input
+                    value={wCaseId}
+                    onChange={(e) => setWCaseId(e.target.value)}
+                    className="h-9 w-full rounded-md border border-border px-3 font-mono text-xs"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-foreground">中文摘要标题 *</label>
+                  <input
+                    value={wTitleZh}
+                    onChange={(e) => setWTitleZh(e.target.value)}
+                    className="h-9 w-full rounded-md border border-border px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-foreground">原帖作者</label>
+                  <input
+                    value={wAuthor}
+                    onChange={(e) => setWAuthor(e.target.value)}
+                    className="h-9 w-full rounded-md border border-border px-3 text-xs"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-foreground">原帖链接 *</label>
+                  <input
+                    value={wUrl}
+                    onChange={(e) => setWUrl(e.target.value)}
+                    className="h-9 w-full rounded-md border border-border px-3 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-foreground">内容体裁</label>
+                  <select
+                    value={wForm}
+                    onChange={(e) => setWForm(e.target.value)}
+                    className="h-9 w-full rounded-md border border-border bg-white px-3 text-xs"
+                  >
+                    <option value="短故事">短故事</option>
+                    <option value="聊天截图">聊天截图</option>
+                    <option value="资料卡截图">资料卡截图</option>
+                    <option value="互动提问">互动提问</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-foreground">正负向 / 用途范围</label>
+                  <div className="flex gap-2">
+                    <select
+                      value={wValence}
+                      onChange={(e) => setWValence(e.target.value)}
+                      className="h-9 w-1/2 rounded-md border border-border bg-white px-2 text-xs"
+                    >
+                      <option value="正向">正向</option>
+                      <option value="负向">负向</option>
+                    </select>
+                    <select
+                      value={wScope}
+                      onChange={(e) => setWScope(e.target.value)}
+                      className="h-9 w-1/2 rounded-md border border-border bg-white px-2 text-xs"
+                    >
+                      <option value="主体">主体</option>
+                      <option value="结构">结构</option>
+                      <option value="辅助">辅助</option>
+                      <option value="互动">互动</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-foreground">植入方式 / 策略</label>
+                  <div className="flex gap-2">
+                    <select
+                      value={wCarrier}
+                      onChange={(e) => setWCarrier(e.target.value)}
+                      className="h-9 w-1/2 rounded-md border border-border bg-white px-2 text-xs"
+                    >
+                      <option value="文字">正文提及</option>
+                      <option value="界面">截图露出</option>
+                      <option value="无">不植入</option>
+                    </select>
+                    <select
+                      value={wInsertion}
+                      onChange={(e) => setWInsertion(e.target.value)}
+                      className="h-9 w-1/2 rounded-md border border-border bg-white px-2 text-xs"
+                    >
+                      <option value="允许">允许</option>
+                      <option value="有条件">有条件</option>
+                      <option value="禁止">禁止</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="md:col-span-3">
+                  <label className="mb-1 block text-xs font-semibold text-foreground">原帖首帖存档 *</label>
+                  <textarea
+                    rows={3}
+                    value={wFirstPost}
+                    onChange={(e) => setWFirstPost(e.target.value)}
+                    className="w-full rounded-md border border-border p-3 text-sm"
+                  />
+                </div>
+                <div className="md:col-span-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-foreground">核心共鸣机制</label>
+                    <input
+                      value={wMechanism}
+                      onChange={(e) => setWMechanism(e.target.value)}
+                      className="h-9 w-full rounded-md border border-border px-3 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-foreground">可迁移表达骨架</label>
+                    <input
+                      value={wPattern}
+                      onChange={(e) => setWPattern(e.target.value)}
+                      className="h-9 w-full rounded-md border border-border px-3 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => void handleWizardCheckCL1()}
+                disabled={loading}
+                className="rounded-md bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              >
+                下一步：执行自动准入检查 →
+              </button>
             </div>
           </div>
+        )}
 
-          {cl1Result && (
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h3 className="mb-2 text-xs font-bold text-slate-800">
-                CL-1 机检明细：{cl1Result.passed ? "✓ 全部通过" : `✕ 失败 (${cl1Result.failed_codes.join(", ")})`}
+        {wizardStep === 2 && (
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <div className="space-y-3 lg:col-span-6">
+              <h3 className="text-sm font-bold text-foreground">
+                <TermHint label={TERMS.cl2.label} hint={TERMS.cl2.hint} />
               </h3>
-              <div className="space-y-1.5 text-xs">
-                {cl1Result.items.map((it) => (
-                  <div key={it.code} className="flex items-start justify-between gap-2 rounded bg-slate-50 px-2.5 py-1.5">
-                    <div>
-                      <span className="font-mono font-bold">{it.code}</span> {it.name}
-                      <p className="text-[11px] text-slate-500">{it.detail}</p>
-                    </div>
-                    <span className={it.passed ? "font-bold text-emerald-600" : "font-bold text-rose-600"}>
-                      {it.passed ? "PASS" : "FAIL"}
-                    </span>
-                  </div>
-                ))}
+              <div className="space-y-2.5 rounded-md border border-border bg-slate-50 p-4 text-sm text-foreground">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={cl2.can_understand_original}
+                    onChange={(e) => setCl2({ ...cl2, can_understand_original: e.target.checked })}
+                  />
+                  1. 原文意思清晰、我能完全读懂吗？
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={cl2.analysis_grounded_in_archive}
+                    onChange={(e) => setCl2({ ...cl2, analysis_grounded_in_archive: e.target.checked })}
+                  />
+                  2. 拆解的依据都能在原帖存档中找到吗？
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={cl2.passes_safety_exclusions}
+                    onChange={(e) => setCl2({ ...cl2, passes_safety_exclusions: e.target.checked })}
+                  />
+                  3. 没有命中目标市场安全排除清单吗？
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={cl2.no_brand_safety_risk}
+                    onChange={(e) => setCl2({ ...cl2, no_brand_safety_risk: e.target.checked })}
+                  />
+                  4. 拿来借鉴不会带来品牌安全风险吗？
+                </label>
+                <label className="flex items-center gap-2 pt-2 text-xs text-amber-800 border-t border-border">
+                  <input
+                    type="checkbox"
+                    checked={cl2.route_to_negative_library}
+                    onChange={(e) => setCl2({ ...cl2, route_to_negative_library: e.target.checked })}
+                  />
+                  若未通过上述核对，改为分流进入「负例库」留档警示
+                </label>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWizardStep(1)}
+                  className="rounded-md border border-border bg-white px-3.5 py-2 text-xs font-medium hover:bg-muted"
+                >
+                  ← 返回修改
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleWizardSubmit()}
+                  disabled={loading}
+                  className="rounded-md bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  确认入库 →
+                </button>
               </div>
             </div>
-          )}
-        </div>
+
+            <div className="lg:col-span-6">
+              {cl1Result ? (
+                <div className="rounded-md border border-border p-4">
+                  <h3 className="mb-2 text-sm font-bold text-foreground">
+                    自动准入检查结果：{cl1Result.passed ? "全部通过" : `有 ${cl1Result.failed_codes.length} 项未通过`}
+                  </h3>
+                  <div className="max-h-64 space-y-1.5 overflow-y-auto text-xs">
+                    {cl1Result.items.map((it) => (
+                      <div key={it.code} className="flex items-start justify-between gap-2 rounded bg-slate-50 px-2.5 py-1.5">
+                        <div>
+                          <span className="font-semibold text-foreground">{it.name}</span>
+                          <p className="text-muted-foreground">{it.detail}</p>
+                        </div>
+                        <span className={it.passed ? "font-semibold text-emerald-700" : "font-semibold text-rose-600"}>
+                          {it.passed ? "通过" : "未过"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-md border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+                  请先在上一步运行自动准入检查。
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {wizardStep === 3 && (
+          <div className="flex flex-col items-center justify-center rounded-md bg-emerald-50/70 p-6 text-center">
+            <p className="text-base font-bold text-emerald-900">新案例已成功录入案例库！</p>
+            <p className="mt-1 text-xs text-emerald-800">
+              已在上方案例列表中实时刷新，后续内容创作可立即检索并复用该案例结构。
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setWizardStep(1);
+                setCl1Result(null);
+              }}
+              className="mt-3 rounded-md bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground"
+            >
+              继续录入下一条案例
+            </button>
+          </div>
+        )}
       </section>
 
       {/* P0-3 Case Detail Slide-over Drawer (Usages & AI Breakdown) */}

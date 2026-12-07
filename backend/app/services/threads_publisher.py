@@ -39,6 +39,17 @@ def reset_circuit_breakers() -> None:
     _ACCOUNT_CIRCUIT_OPEN_UNTIL.clear()
 
 
+def get_account_circuit_open_until(account_id: str, now: datetime | None = None) -> datetime | None:
+    """Return the active circuit-breaker expiry timestamp for an account, or None if healthy."""
+    open_until = _ACCOUNT_CIRCUIT_OPEN_UNTIL.get(account_id)
+    if open_until is None:
+        return None
+    ref_now = now or datetime.now(timezone.utc)
+    if ref_now >= open_until:
+        return None
+    return open_until
+
+
 def _raise_safe_graph_error(resp: httpx.Response) -> None:
     if resp.is_success:
         return

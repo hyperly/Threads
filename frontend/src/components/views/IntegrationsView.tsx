@@ -49,7 +49,7 @@ export default function TestApiPage() {
           setSelectedAccountId((prev) => (prev && accs.some((a) => a.id === prev) ? prev : accs[0].id));
         }
       } catch (err) {
-        setBanner({ type: "error", text: `加载 Test API 状态失败：${err instanceof Error ? err.message : String(err)}` });
+        toast.error(`加载集成诊断状态失败：${errorMessage(err)}`);
       } finally {
         setLoading(false);
       }
@@ -83,7 +83,7 @@ export default function TestApiPage() {
 
   const handleSelfTest = async (testType: "verify_token" | "simulate_publish" | "check_quota") => {
     if (!selectedAccountId) {
-      setBanner({ type: "error", text: "请先选择一个待诊断的 Threads 账号（或先前往「账号与人设」新增账号）。" });
+      toast.error("请先选择一个待诊断的 Threads 账号（或先前往「Threads 账号」新增账号）。");
       return;
     }
     setLoading(true);

@@ -11,7 +11,9 @@ import {
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  FileStack,
   Inbox,
+  Languages,
   LayoutDashboard,
   Menu,
   PenSquare,
@@ -25,59 +27,71 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { EnvModeBadge } from "@/components/biz/EnvModeBadge";
+import { useLocale } from "@/lib/i18n/locale";
 import { cn } from "@/lib/utils";
 
 export interface NavItem {
   href: string;
   label: string;
+  labelEn: string;
   desc: string;
+  descEn: string;
   icon: LucideIcon;
   keywords?: string[];
 }
 
 export interface NavGroup {
   title: string;
+  titleEn: string;
   items: NavItem[];
 }
 
 export const NAV_GROUPS: NavGroup[] = [
   {
     title: "工作台",
+    titleEn: "Workspace",
     items: [
-      { href: "/", label: "今日概览", desc: "待办事项、告警与本周数据概览", icon: LayoutDashboard, keywords: ["overview", "首页", "总览"] },
-      { href: "/review", label: "待审核", desc: "预览成稿、质检核对与排期放行", icon: CheckSquare, keywords: ["review", "审核台", "审批"] },
-      { href: "/schedule", label: "排期日历", desc: "分账号时区泳道与定时发布管理", icon: CalendarClock, keywords: ["publish", "schedule", "排期", "日历"] },
-      { href: "/inbox", label: "互动收件箱", desc: "已发帖评论同步、质疑标记与回复审批", icon: Inbox, keywords: ["inbox", "评论", "互动", "回复"] },
+      { href: "/", label: "今日概览", labelEn: "Overview", desc: "待办事项、告警与本周数据概览", descEn: "Today's tasks, alerts & trends", icon: LayoutDashboard, keywords: ["overview", "首页", "总览"] },
+      { href: "/review", label: "待审核", labelEn: "Review Desk", desc: "预览成稿、质检核对与排期放行", descEn: "Preview drafts, QC checks & approve", icon: CheckSquare, keywords: ["review", "审核台", "审批"] },
+      { href: "/schedule", label: "排期日历", labelEn: "Schedule", desc: "分账号时区泳道与定时发布管理", descEn: "Per-account timezone calendar", icon: CalendarClock, keywords: ["publish", "schedule", "排期", "日历"] },
+      { href: "/inbox", label: "互动收件箱", labelEn: "Inbox", desc: "已发帖评论同步、质疑标记与回复审批", descEn: "Comments, skepticism & replies", icon: Inbox, keywords: ["inbox", "评论", "互动", "回复"] },
     ],
   },
   {
     title: "内容生产",
+    titleEn: "Production",
     items: [
-      { href: "/studio", label: "创作", desc: "选题、组装参考元素与多版本对比生成", icon: PenSquare, keywords: ["studio", "工作台", "生成", "创作"] },
+      { href: "/studio", label: "创作", labelEn: "Studio", desc: "选题、组装参考元素与多版本对比生成", descEn: "Compose & compare multi-variants", icon: PenSquare, keywords: ["studio", "工作台", "生成", "创作"] },
+      { href: "/drafts", label: "稿件库", labelEn: "Drafts", desc: "全部候选稿件检索（待审 / 需修改 / 已通过 / 已打回）", descEn: "All candidate drafts & statuses", icon: FileStack, keywords: ["drafts", "稿件", "候选", "历史"] },
     ],
   },
   {
     title: "数据",
+    titleEn: "Analytics",
     items: [
-      { href: "/insights", label: "数据与复盘", desc: "帖子表现、账号记忆、涨粉与元素复盘", icon: BarChart3, keywords: ["analytics", "insights", "复盘", "数据"] },
+      { href: "/insights", label: "数据与复盘", labelEn: "Insights", desc: "帖子表现、账号记忆、涨粉与元素复盘", descEn: "Posts, growth, memory & elements", icon: BarChart3, keywords: ["analytics", "insights", "复盘", "数据"] },
     ],
   },
   {
     title: "素材与规则",
+    titleEn: "Library & Rules",
     items: [
-      { href: "/library/cases", label: "案例库", desc: "参考案例、引用记录、准入与批量更新", icon: BookOpen, keywords: ["cases", "案例", "素材"] },
-      { href: "/personas", label: "人设", desc: "写作人设、语气风格与 PR 占比上限", icon: Users, keywords: ["persona", "人设"] },
-      { href: "/brand", label: "品牌与市场", desc: "品牌包、市场包、合规红线与版本回退", icon: Tag, keywords: ["brand", "market", "品牌", "市场"] },
+      { href: "/library/cases", label: "案例库", labelEn: "Case Library", desc: "参考案例、引用记录、准入与批量更新", descEn: "Reference cases, usages & import", icon: BookOpen, keywords: ["cases", "案例", "素材"] },
+      { href: "/personas", label: "人设", labelEn: "Personas", desc: "写作人设、语气风格与 PR 占比上限", descEn: "Voices, styles & PR ratio caps", icon: Users, keywords: ["persona", "人设"] },
+      { href: "/brand", label: "品牌与市场", labelEn: "Brand & Market", desc: "品牌包、市场包、合规红线与版本回退", descEn: "Brand packs, markets & versions", icon: Tag, keywords: ["brand", "market", "品牌", "市场"] },
     ],
   },
   {
     title: "设置",
+    titleEn: "Settings",
     items: [
-      { href: "/settings/accounts", label: "Threads 账号", desc: "账号授权令牌、时区与默认发布窗口", icon: UserCheck, keywords: ["accounts", "账号", "token"] },
-      { href: "/settings/integrations", label: "集成与诊断", desc: "Meta 应用凭据、保活诊断与审计日志", icon: Plug, keywords: ["test-api", "meta", "诊断", "集成"] },
+      { href: "/settings/accounts", label: "Threads 账号", labelEn: "Accounts", desc: "账号授权令牌、时区与默认发布窗口", descEn: "OAuth tokens, timezones & windows", icon: UserCheck, keywords: ["accounts", "账号", "token"] },
+      { href: "/settings/integrations", label: "集成与诊断", labelEn: "Integrations", desc: "Meta 应用凭据、保活诊断与审计日志", descEn: "Meta credentials & diagnostics", icon: Plug, keywords: ["test-api", "meta", "诊断", "集成"] },
     ],
   },
 ];
+
+const MOBILE_BOTTOM_HREFS = ["/", "/review", "/schedule", "/inbox", "/studio"] as const;
 
 const ALL_NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
 
@@ -89,6 +103,7 @@ function isRouteActive(pathname: string, href: string): boolean {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const { locale, toggleLocale, t } = useLocale();
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [searchOpen, setSearchOpen] = React.useState(false);
@@ -117,30 +132,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return ALL_NAV_ITEMS.filter(
       (item) =>
         item.label.toLowerCase().includes(q) ||
+        item.labelEn.toLowerCase().includes(q) ||
         item.desc.toLowerCase().includes(q) ||
+        item.descEn.toLowerCase().includes(q) ||
         item.href.toLowerCase().includes(q) ||
         (item.keywords || []).some((k) => k.toLowerCase().includes(q)),
     );
   }, [query]);
 
+  const mobileBottomItems = React.useMemo(
+    () =>
+      MOBILE_BOTTOM_HREFS.map((href) => ALL_NAV_ITEMS.find((i) => i.href === href)).filter(
+        (x): x is NavItem => Boolean(x),
+      ),
+    [],
+  );
+
   const renderNavList = (isCollapsed: boolean) => (
-    <nav aria-label="主导航" className="flex-1 space-y-5 overflow-y-auto px-2.5 py-4">
+    <nav aria-label={t("主导航", "Main navigation")} className="flex-1 space-y-5 overflow-y-auto px-2.5 py-4">
       {NAV_GROUPS.map((group) => (
         <div key={group.title}>
           {!isCollapsed && (
             <div className="mb-1.5 px-2.5 text-xs font-semibold tracking-wide text-slate-400">
-              {group.title}
+              {t(group.title, group.titleEn)}
             </div>
           )}
           <ul className="space-y-0.5">
             {group.items.map((item) => {
               const Icon = item.icon;
               const active = isRouteActive(pathname, item.href);
+              const label = t(item.label, item.labelEn);
+              const desc = t(item.desc, item.descEn);
               return (
                 <li key={item.href}>
                   <Link
                     href={item.href}
-                    title={isCollapsed ? `${item.label} — ${item.desc}` : item.desc}
+                    title={isCollapsed ? `${label} — ${desc}` : desc}
                     aria-current={active ? "page" : undefined}
                     className={cn(
                       "flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors",
@@ -151,7 +178,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     )}
                   >
                     <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    {!isCollapsed && <span className="truncate">{item.label}</span>}
+                    {!isCollapsed && <span className="truncate">{label}</span>}
                   </Link>
                 </li>
               );
@@ -250,35 +277,73 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 Duet · US
               </span>
               {activeItem && (
-                <span className="truncate text-sm font-semibold text-foreground">{activeItem.label}</span>
+                <span className="truncate text-sm font-semibold text-foreground">
+                  {t(activeItem.label, activeItem.labelEn)}
+                </span>
               )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => {
                 setQuery("");
                 setSearchOpen(true);
               }}
-              aria-label="全局快速跳转"
-              className="inline-flex items-center gap-2 rounded-md border border-border bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              aria-label={t("全局快速跳转", "Quick jump")}
+              className="inline-flex items-center gap-2 rounded-md border border-border bg-muted/60 px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:px-3"
             >
               <Search className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">快速跳转页面…</span>
+              <span className="hidden sm:inline">{t("快速跳转页面…", "Jump to page…")}</span>
               <kbd className="hidden rounded border border-border bg-white px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground md:inline">
                 Ctrl K
               </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleLocale}
+              title={t("切换为英文导航", "Switch to Chinese")}
+              aria-label={t("切换语言", "Toggle language")}
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-white px-2 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-muted hover:text-foreground"
+            >
+              <Languages className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="font-mono">{locale === "zh-CN" ? "EN" : "中文"}</span>
             </button>
 
             <EnvModeBadge />
           </div>
         </header>
 
-        {/* Unified Content Container */}
-        <div className="mx-auto w-full max-w-[1440px] flex-1">{children}</div>
+        {/* Unified Content Container (padded at bottom for mobile quick nav) */}
+        <div className="mx-auto w-full max-w-[1440px] flex-1 pb-16 lg:pb-0">{children}</div>
       </div>
+
+      {/* Mobile Bottom Navigation Bar (< lg) */}
+      <nav
+        aria-label={t("移动端快捷导航", "Mobile quick navigation")}
+        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-border bg-white/95 px-1 py-1.5 backdrop-blur lg:hidden"
+      >
+        {mobileBottomItems.map((item) => {
+          const Icon = item.icon;
+          const active = isRouteActive(pathname, item.href);
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              aria-current={active ? "page" : undefined}
+              className={cn(
+                "flex min-w-[56px] flex-col items-center gap-0.5 rounded-md px-2 py-1 text-[11px] font-medium transition",
+                active ? "text-primary font-semibold" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Icon className={cn("h-5 w-5", active && "text-primary")} aria-hidden="true" />
+              <span className="truncate">{t(item.label, item.labelEn)}</span>
+            </Link>
+          );
+        })}
+      </nav>
 
       {/* Quick Jump Command Palette (Ctrl+K / Cmd+K) */}
       <Dialog.Root open={searchOpen} onOpenChange={setSearchOpen}>

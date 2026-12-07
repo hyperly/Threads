@@ -5,13 +5,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.models.account import Account
+from app.models.candidate import Candidate
 from app.models.memory_engage import PostComment, PostMemory
+from app.models.publish import PublishTask
 from app.schemas.memory_engage import (
     CommentSyncResponse,
     ContradictionCheckRequest,
     ContradictionCheckResponse,
     DeletePostRequest,
     DeletePostResponse,
+    InboxCommentItem,
     MemoryImportResponse,
     PostCommentOut,
     PostMemoryCreateRequest,
@@ -144,6 +148,84 @@ def soft_delete_memory(
 
 
 # --- ENGAGE Endpoints ---
+@router.get("/engage/comments", response_model=list[InboxCommentItem])
+def list_inbox_comments(
+    status_filter: str | None = Query(default=None, alias="status"),
+    account_id: str | None = Query(default=None),
+    only_skepticism: bool = Query(default=False),
+    limit: int = Query(default=100, ge=1, le=300),
+    db: Session = Depends(get_db),
+) -> list[InboxCommentItem]:
+    """互动收件箱：跨帖子汇总评论列表，支持按状态/账号/质疑筛选。"""
+
+    stmt = select(PostComment).order_by(PostComment.created_at.desc())
+    if status_filter:
+        statuses = [s.strip() for s in status_filter.split(",") if s.strip()]
+        if statuses:
+            stmt = stmt.where(PostComment.status.in_(statuses))
+    if account_id:
+        stmt = stmt.where(PostComment.account_id == account_id)
+    if only_skepticism:
+        stmt = stmt.where(PostComment.is_skepticism.is_(True))
+
+    rows = list(db.scalars(stmt.limit(limit)).all())
+    if not rows:
+        return []
+
+    task_ids = list({r.publish_task_id for r in rows if r.publish_task_id})
+    tasks_map = (
+        {t.id: t for t in db.scalars(select(PublishTask).where(PublishTask.id.in_(task_ids))).all()}
+        if task_ids
+        else {}
+    )
+    cand_ids = list({t.candidate_id for t in tasks_map.values() if t.candidate_id})
+    cands_map = (
+        {c.id: c for c in db.scalars(select(Candidate).where(Candidate.id.in_(cand_ids))).all()}
+        if cand_ids
+        else {}
+    )
+    acct_ids = list({r.account_id for r in rows if r.account_id} | {t.account_id for t in tasks_map.values() if t.account_id})
+    accts_map = (
+        {a.id: a for a in db.scalars(select(Account).where(Account.id.in_(acct_ids))).all()}
+        if acct_ids
+        else {}
+    )
+
+    result: list[InboxCommentItem] = []
+    for r in rows:
+        t = tasks_map.get(r.publish_task_id)
+        cand = cands_map.get(t.candidate_id) if (t and t.candidate_id) else None
+        acct_id = r.account_id or (t.account_id if t else None)
+        acct = accts_map.get(acct_id or "")
+        base = PostCommentOut.model_validate(r).model_dump()
+        result.append(
+            InboxCommentItem(
+                **base,
+                account_handle=acct.handle if acct else "",
+                post_body_preview=(cand.body[:180] if cand else ""),
+                post_type=(cand.post_type if cand else ""),
+                post_genre=(cand.genre if cand else ""),
+            )
+        )
+    return result
+
+
+@router.post("/engage/comments/{comment_id}/ignore", response_model=PostCommentOut)
+def ignore_comment_endpoint(
+    comment_id: str,
+    db: Session = Depends(get_db),
+) -> PostCommentOut:
+    """互动收件箱：将评论标记为已忽略（无需回复）。"""
+
+    comment = db.get(PostComment, comment_id)
+    if comment is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
+    comment.status = "IGNORED"
+    db.commit()
+    db.refresh(comment)
+    return PostCommentOut.model_validate(comment)
+
+
 @router.get("/engage/posts/{publish_task_id}/comments", response_model=list[PostCommentOut])
 def list_post_comments(
     publish_task_id: str,

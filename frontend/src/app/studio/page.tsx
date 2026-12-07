@@ -1,7 +1,34 @@
 "use client";
 
+import * as React from "react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import {
+  BookOpen,
+  CalendarClock,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  GitCompare,
+  HelpCircle,
+  IdCard,
+  Layers,
+  Loader2,
+  MessageSquare,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  Wand2,
+} from "lucide-react";
+import { toast } from "sonner";
+import { ConfirmDialog } from "@/components/biz/ConfirmDialog";
+import { VersionDiffViewer } from "@/components/biz/DiffViewer";
+import { useRuntimeMode } from "@/components/biz/EnvModeBadge";
+import { ScoreMeter } from "@/components/biz/ScoreMeter";
+import { StatusBadge } from "@/components/biz/StatusBadge";
+import { ThreadsPostPreview } from "@/components/biz/ThreadsPostPreview";
+import { Button } from "@/components/ui/button";
+import { TermHint } from "@/components/ui/tooltip";
 import {
   API_BASE,
   AccountItem,
@@ -17,63 +44,141 @@ import {
   fetchBrands,
   fetchPersonas,
   generateVariants,
+  recommendPublishSlot,
 } from "@/lib/api";
+import { errorMessage } from "@/lib/api/errors";
+import { CANDIDATE_STATUS, POST_TYPE_META } from "@/lib/dictionaries/status";
+import { TERMS } from "@/lib/dictionaries/terms";
+import { cn } from "@/lib/utils";
+
+type GenreKey = "short-story" | "chat-log" | "profile-card" | "ask";
+
+const GENRE_CARDS: Array<{
+  key: GenreKey;
+  label: string;
+  desc: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { key: "short-story", label: "短故事", desc: "第一人称约会经历与反差细节", icon: BookOpen },
+  { key: "chat-log", label: "聊天截图", desc: "短文配拟真聊天记录截图", icon: MessageSquare },
+  { key: "profile-card", label: "资料卡截图", desc: "配个人资料卡视觉资产", icon: IdCard },
+  { key: "ask", label: "互动提问", desc: "低门槛提问激发评论区共鸣", icon: HelpCircle },
+];
+
+const TOPIC_SUGGESTIONS = [
+  "第一次见面对方记得我随口提过的小众书店",
+  "周末练完泰拳去吃夜宵偶遇有趣的人",
+  "约会全程手机反扣桌面不刷消息的细节",
+  "刚重新开始认真约会，发现审美变了",
+];
+
+const FIT_POINT_SUGGESTIONS = ["muay thai", "vinyl collecting", "late-night ramen spots", "bouldering"];
+
+const GENERATION_STAGES = [
+  "检索高匹配参考案例",
+  "按人设语气撰写初稿",
+  "真人化润色与去 AI 味",
+  "执行发布前四层自动质检",
+  "确定性渲染帖子配图",
+];
+
+const RECENT_TOPICS_KEY = "threads_studio_recent_topics_v1";
 
 export default function StudioPage() {
-  const [brands, setBrands] = useState<BrandItem[]>([]);
-  const [personas, setPersonas] = useState<PersonaItem[]>([]);
-  const [accounts, setAccounts] = useState<AccountItem[]>([]);
+  const [brands, setBrands] = React.useState<BrandItem[]>([]);
+  const [personas, setPersonas] = React.useState<PersonaItem[]>([]);
+  const [accounts, setAccounts] = React.useState<AccountItem[]>([]);
+  const { data: runtimeMode } = useRuntimeMode();
 
-  // Step 1: Topic & Assembly Config
-  const [brandId, setBrandId] = useState("duet-us");
-  const [personaKey, setPersonaKey] = useState("persona-ny-maya-01");
-  const [genre, setGenre] = useState<"short-story" | "chat-log" | "profile-card" | "ask">("short-story");
-  const [topic, setTopic] = useState("今天是个好天气");
-  const [wantPr, setWantPr] = useState(false);
-  const [fitPoint, setFitPoint] = useState("muay thai");
+  // Left inputs
+  const [brandId, setBrandId] = React.useState("duet-us");
+  const [personaKey, setPersonaKey] = React.useState("persona-ny-maya-01");
+  const [genre, setGenre] = React.useState<GenreKey>("short-story");
+  const [topic, setTopic] = React.useState(TOPIC_SUGGESTIONS[0]);
+  const [recentTopics, setRecentTopics] = React.useState<string[]>([]);
+  const [wantPr, setWantPr] = React.useState(false);
+  const [fitPoint, setFitPoint] = React.useState("muay thai");
+  const [advancedOpen, setAdvancedOpen] = React.useState(false);
 
-  // Step 2: Plan
-  const [plan, setPlan] = useState<GenerationPlan | null>(null);
-
-  // Step 3: Generation & Quality Gate
-  const [execResult, setExecResult] = useState<GenerationExecuteResponse | null>(null);
-  const [variants, setVariants] = useState<
+  // Plan & outputs
+  const [plan, setPlan] = React.useState<GenerationPlan | null>(null);
+  const [execResult, setExecResult] = React.useState<GenerationExecuteResponse | null>(null);
+  const [variants, setVariants] = React.useState<
     Array<{ variant_index: number; plan: GenerationPlan; result: GenerationExecuteResponse }>
   >([]);
+  const [activeVariantIdx, setActiveVariantIdx] = React.useState(0);
+  const [showVariantDiff, setShowVariantDiff] = React.useState(false);
 
-  // Step 4: Account selection & Publish
-  const [selectedAccountId, setSelectedAccountId] = useState<string>("");
-  const [allowAccountMismatch, setAllowAccountMismatch] = useState<boolean>(false);
+  // Publish target
+  const [selectedAccountId, setSelectedAccountId] = React.useState<string>("");
+  const [allowAccountMismatch, setAllowAccountMismatch] = React.useState(false);
+  const [confirmImmediateOpen, setConfirmImmediateOpen] = React.useState(false);
 
-  const [loadingStep, setLoadingStep] = useState<string | null>(null);
-  const [statusBanner, setStatusBanner] = useState<{ type: "info" | "success" | "error"; text: string } | null>(null);
+  // Staged progress feedback
+  const [loadingStep, setLoadingStep] = React.useState<"plan" | "execute" | "variants" | "schedule" | "publish" | null>(
+    null,
+  );
+  const [stageIdx, setStageIdx] = React.useState(0);
 
-  const loadMetadata = async () => {
+  React.useEffect(() => {
     try {
-      const [b, p, a] = await Promise.all([fetchBrands(), fetchPersonas(), fetchAccounts("ACTIVE")]);
-      setBrands(b);
-      setPersonas(p);
-      setAccounts(a);
-      if (b.length > 0) setBrandId(b[0].brand_id);
-      if (p.length > 0) setPersonaKey(p[0].persona_key);
-      if (a.length > 0) setSelectedAccountId((prev) => prev || a[0].id);
-    } catch (err) {
-      setStatusBanner({ type: "error", text: `初始化配置失败：${err instanceof Error ? err.message : String(err)}` });
+      const saved = localStorage.getItem(RECENT_TOPICS_KEY);
+      if (saved) setRecentTopics(JSON.parse(saved));
+    } catch {
+      /* ignore */
+    }
+    Promise.all([fetchBrands(), fetchPersonas(), fetchAccounts("ACTIVE")])
+      .then(([b, p, a]) => {
+        setBrands(b);
+        setPersonas(p);
+        setAccounts(a);
+        if (b.length > 0) setBrandId(b[0].brand_id);
+        if (p.length > 0) setPersonaKey(p[0].persona_key);
+        if (a.length > 0) setSelectedAccountId((prev) => prev || a[0].id);
+      })
+      .catch((err) => toast.error(`初始化创作工作台失败：${errorMessage(err)}`));
+  }, []);
+
+  // Animate visual pipeline stages while generating
+  React.useEffect(() => {
+    if (loadingStep !== "variants" && loadingStep !== "execute") {
+      setStageIdx(0);
+      return;
+    }
+    setStageIdx(0);
+    const timer = window.setInterval(() => {
+      setStageIdx((prev) => (prev < GENERATION_STAGES.length - 1 ? prev + 1 : prev));
+    }, 1100);
+    return () => window.clearInterval(timer);
+  }, [loadingStep]);
+
+  const rememberTopic = (t: string) => {
+    const clean = t.trim();
+    if (!clean) return;
+    setRecentTopics((prev) => {
+      const next = [clean, ...prev.filter((x) => x !== clean)].slice(0, 5);
+      try {
+        localStorage.setItem(RECENT_TOPICS_KEY, JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+
+  const syncAccountFromPlan = (p: GenerationPlan) => {
+    setAllowAccountMismatch(false);
+    if (p.account_id && accounts.some((a) => a.id === p.account_id)) {
+      setSelectedAccountId(p.account_id);
     }
   };
 
-  useEffect(() => {
-    void loadMetadata();
-  }, []);
-
-  const handleStep1BuildPlan = async () => {
+  const handleBuildPlan = async (openAdvanced = true) => {
     if (!topic.trim()) {
-      setStatusBanner({ type: "error", text: "请先输入帖子主题！" });
-      return;
+      toast.error("请先输入帖子主题");
+      return null;
     }
     setLoadingStep("plan");
-    setStatusBanner(null);
-    setExecResult(null);
     try {
       const res = await createGenerationPlan({
         brand_id: brandId,
@@ -84,16 +189,55 @@ export default function StudioPage() {
         fit_point: wantPr && genre !== "ask" ? fitPoint.trim() || null : null,
       });
       setPlan(res);
-      setAllowAccountMismatch(false);
-      if (res.account_id && accounts.some((a) => a.id === res.account_id)) {
-        setSelectedAccountId(res.account_id);
-      }
-      setStatusBanner({
-        type: "success",
-        text: `Step 1 完成：已检索并组装骨架 ${res.skeleton_case_id}（共 ${res.elements.length} 个元素），请检查组装计划后点击「下一步：生成文案与门禁」。`,
-      });
+      syncAccountFromPlan(res);
+      if (openAdvanced) setAdvancedOpen(true);
+      toast.success(`已切换参考骨架 ${res.skeleton_case_id}（含 ${res.elements.length} 个元素）`);
+      return res;
     } catch (err) {
-      setStatusBanner({ type: "error", text: `组装计划失败：${err instanceof Error ? err.message : String(err)}` });
+      toast.error(`检索参考骨架失败：${errorMessage(err)}`);
+      return null;
+    } finally {
+      setLoadingStep(null);
+    }
+  };
+
+  const handleGenerateSingle = async () => {
+    if (!topic.trim()) {
+      toast.error("请先输入帖子主题");
+      return;
+    }
+    rememberTopic(topic);
+    setLoadingStep("execute");
+    setVariants([]);
+    setShowVariantDiff(false);
+    try {
+      let activePlan = plan;
+      if (
+        !activePlan ||
+        activePlan.topic !== topic.trim() ||
+        activePlan.persona_key !== personaKey ||
+        activePlan.genre !== genre
+      ) {
+        activePlan = await createGenerationPlan({
+          brand_id: brandId,
+          persona_key: personaKey,
+          genre,
+          topic: topic.trim(),
+          want_pr: wantPr && genre !== "ask",
+          fit_point: wantPr && genre !== "ask" ? fitPoint.trim() || null : null,
+        });
+        setPlan(activePlan);
+        syncAccountFromPlan(activePlan);
+      }
+      const res = await executeGenerationPlan(activePlan);
+      setExecResult(res);
+      if (res.gate_report.passed) {
+        toast.success("成稿已生成且通过自动质检，已自动加入待审核队列");
+      } else {
+        toast.warning("成稿已生成，但部分自动质检项未通过，可前往「待审核」修改润色");
+      }
+    } catch (err) {
+      toast.error(`生成文案失败：${errorMessage(err)}`);
     } finally {
       setLoadingStep(null);
     }
@@ -101,11 +245,12 @@ export default function StudioPage() {
 
   const handleGenerate3Variants = async () => {
     if (!topic.trim()) {
-      setStatusBanner({ type: "error", text: "请先输入帖子主题！" });
+      toast.error("请先输入帖子主题");
       return;
     }
+    rememberTopic(topic);
     setLoadingStep("variants");
-    setStatusBanner(null);
+    setShowVariantDiff(false);
     try {
       const res = await generateVariants({
         brand_id: brandId,
@@ -117,54 +262,53 @@ export default function StudioPage() {
         variant_count: 3,
       });
       setVariants(res.variants);
+      setActiveVariantIdx(0);
       if (res.variants.length > 0) {
-        const first = res.variants[0];
-        setPlan(first.plan);
-        setExecResult(first.result);
-        if (first.plan.account_id && accounts.some((a) => a.id === first.plan.account_id)) {
-          setSelectedAccountId(first.plan.account_id);
+        setPlan(res.variants[0].plan);
+        setExecResult(res.variants[0].result);
+        syncAccountFromPlan(res.variants[0].plan);
+      }
+      toast.success(`已生成 ${res.variant_count} 个不同骨架版本供并排对比`);
+    } catch (err) {
+      toast.error(`多版本生成失败：${errorMessage(err)}`);
+    } finally {
+      setLoadingStep(null);
+    }
+  };
+
+  const handleScheduleSelected = async () => {
+    if (!execResult?.candidate) return;
+    setLoadingStep("schedule");
+    try {
+      let slotIso: string | undefined;
+      let slotDisplay = "";
+      if (selectedAccountId) {
+        try {
+          const slot = await recommendPublishSlot(selectedAccountId);
+          slotIso = slot.recommended_at;
+          slotDisplay = slot.local_display;
+        } catch {
+          slotIso = undefined;
         }
       }
-      setStatusBanner({
-        type: "success",
-        text: `已按 GEN-5 生成 ${res.variant_count} 个不同变体并全部过 QC 门禁，可在下方对比并选定任意变体发布！`,
+      await approveCandidate(execResult.candidate.id, {
+        product_check_confirmed: true,
+        schedule_publish: true,
+        scheduled_at: slotIso,
+        account_id: selectedAccountId || undefined,
+        allow_account_mismatch: allowAccountMismatch,
       });
+      toast.success(slotDisplay ? `已通过并自动排期至 ${slotDisplay}` : "已通过并加入排期日历");
     } catch (err) {
-      setStatusBanner({ type: "error", text: `多变体生成失败：${err instanceof Error ? err.message : String(err)}` });
+      toast.error(`排期失败：${errorMessage(err)}`);
     } finally {
       setLoadingStep(null);
     }
   };
 
-  const handleStep2ExecuteGeneration = async () => {
-    if (!plan) return;
-    setLoadingStep("execute");
-    setStatusBanner(null);
-    try {
-      const res = await executeGenerationPlan(plan);
-      setExecResult(res);
-      if (res.gate_report.passed) {
-        setStatusBanner({
-          type: "success",
-          text: `Step 2 完成：文案已生成且通过 L1–L4 四层门禁（AI 味得分 ${res.gate_report.ai_flavor_score.toFixed(2)}）。可在下方选择账号直接发布，或进入三栏审核台细审。`,
-        });
-      } else {
-        setStatusBanner({
-          type: "error",
-          text: `门禁阻断（${res.gate_report.blocked_layer} 层未通过），请查看下方门禁明细或重新生成。`,
-        });
-      }
-    } catch (err) {
-      setStatusBanner({ type: "error", text: `文案生成失败：${err instanceof Error ? err.message : String(err)}` });
-    } finally {
-      setLoadingStep(null);
-    }
-  };
-
-  const handleApproveAndPublish = async () => {
+  const handleImmediatePublish = async () => {
     if (!execResult?.candidate) return;
     setLoadingStep("publish");
-    setStatusBanner(null);
     try {
       const approved = await approveCandidate(execResult.candidate.id, {
         product_check_confirmed: true,
@@ -172,421 +316,608 @@ export default function StudioPage() {
         account_id: selectedAccountId || undefined,
         allow_account_mismatch: allowAccountMismatch,
       });
-      if (!approved.publish_task) {
-        throw new Error("未创建发布任务");
-      }
+      if (!approved.publish_task) throw new Error("未创建发布任务");
       const pub = await executePublishTask(approved.publish_task.id);
+      setConfirmImmediateOpen(false);
       if (pub.status === "PUBLISHED") {
-        setStatusBanner({
-          type: "success",
-          text: `发布成功！Threads Post ID: ${pub.threads_post_id}（账号 ID: ${selectedAccountId}）`,
-        });
+        toast.success(`发布成功！帖子 ID：${pub.threads_post_id}`);
       } else {
-        setStatusBanner({
-          type: "error",
-          text: `发布未成功（状态: ${pub.status}）：${pub.error_message ?? "请检查该账号 Token 权限"}`,
-        });
+        toast.error(`发布未成功：${pub.error_message ?? pub.status}`);
       }
     } catch (err) {
-      setStatusBanner({ type: "error", text: `发布失败：${err instanceof Error ? err.message : String(err)}` });
+      toast.error(`发布失败：${errorMessage(err)}`);
     } finally {
       setLoadingStep(null);
     }
   };
 
-  const currentStep = execResult ? 3 : plan ? 2 : 1;
-  const boundAccountId = plan?.account_id ?? null;
+  const activePersona = personas.find((p) => p.persona_key === personaKey) ?? null;
+  const targetAccount = accounts.find((a) => a.id === selectedAccountId) ?? accounts[0] ?? null;
+  const boundAccountId = plan?.account_id ?? activePersona?.account_id ?? null;
   const hasAccountMismatch = Boolean(boundAccountId && selectedAccountId && boundAccountId !== selectedAccountId);
+  const aiScore100 =
+    execResult?.gate_report.ai_flavor_score_100 ?? Math.round((execResult?.gate_report.ai_flavor_score ?? 0) * 100);
+  const isGenerating = loadingStep === "variants" || loadingStep === "execute";
 
   return (
-    <main className="space-y-6 p-6">
-      {/* Header + Progress Stepper */}
+    <main className="space-y-5 p-4 sm:p-6">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-white p-5 shadow-sm">
         <div>
           <h1 className="text-lg font-bold text-foreground">内容创作工作台</h1>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            1. 选择选题、人设与题材 → 2. 检索参考案例与约束 → 3. AI 生成与发布前自动质检 → 4. 送审或排期
+            左侧配置主题、人设与题材，右侧实时对比多个不同参考骨架的版本并一键送审或排期。
           </p>
         </div>
-        <div className="flex items-center gap-2 text-xs font-semibold">
-          <span className={`rounded-full px-3 py-1 ${currentStep >= 1 ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-500"}`}>
-            1. 选题配置
-          </span>
-          <span className="text-slate-300">→</span>
-          <span className={`rounded-full px-3 py-1 ${currentStep >= 2 ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-500"}`}>
-            2. 组装计划
-          </span>
-          <span className="text-slate-300">→</span>
-          <span className={`rounded-full px-3 py-1 ${currentStep >= 3 ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-500"}`}>
-            3. 生成与门禁 & 发布
-          </span>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/review">前往待审核 →</Link>
+          </Button>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/library/cases">浏览案例库</Link>
+          </Button>
         </div>
       </div>
 
-      {statusBanner && (
-        <div
-          className={`rounded-xl border px-4 py-3 text-xs font-medium ${
-            statusBanner.type === "success"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-900"
-              : statusBanner.type === "error"
-                ? "border-rose-200 bg-rose-50 text-rose-900"
-                : "border-slate-200 bg-slate-100 text-slate-800"
-          }`}
-        >
-          {statusBanner.text}
-        </div>
-      )}
-
-      {/* STEP 1: Topic & Config */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <h2 className="mb-4 text-sm font-bold text-slate-900">Step 1 · 输入帖子主题与生成参数</h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          <div className="md:col-span-2 lg:col-span-3">
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">帖子主题（Topic）*</label>
-            <input
-              value={topic}
-              onChange={(e) => setTopic(e.target.value)}
-              placeholder="例如：今天是个好天气 / 第一次见面对方直接定好餐厅..."
-              className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">品牌真值 (Brand)</label>
-            <select
-              value={brandId}
-              onChange={(e) => setBrandId(e.target.value)}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
-            >
-              {brands.map((b) => (
-                <option key={b.brand_id} value={b.brand_id}>
-                  {b.name} ({b.brand_id} / {b.market})
-                </option>
-              ))}
-            </select>
-          </div>
-
+      {/* 2-Column Workspace: Left Input (5) | Right Output (7) */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        {/* ==================== LEFT INPUT PANEL ==================== */}
+        <section className="space-y-5 rounded-lg border border-border bg-white p-5 shadow-sm lg:col-span-5">
+          {/* 1. Topic + Recent / Suggested chips */}
           <div>
             <div className="mb-1.5 flex items-center justify-between">
-              <label className="block text-xs font-semibold text-slate-700">写作人设 (Persona)</label>
+              <label htmlFor="studio-topic-input" className="text-xs font-bold text-foreground">
+                1. 帖子主题 *
+              </label>
+              <select
+                aria-label="选择品牌"
+                value={brandId}
+                onChange={(e) => setBrandId(e.target.value)}
+                className="rounded-sm border border-border bg-muted/50 px-2 py-0.5 text-xs font-medium text-foreground"
+              >
+                {brands.map((b) => (
+                  <option key={b.brand_id} value={b.brand_id}>
+                    {b.name} · {b.market}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <textarea
+              id="studio-topic-input"
+              rows={2}
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+              placeholder="输入想写的经历、反差细节或约会观察…"
+              className="w-full rounded-md border border-border bg-white px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none"
+            />
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {(recentTopics.length > 0 ? recentTopics.slice(0, 2) : TOPIC_SUGGESTIONS.slice(0, 2)).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setTopic(t)}
+                  className="max-w-full truncate rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-[11px] text-muted-foreground transition hover:border-primary/40 hover:text-foreground"
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 2. Persona Visual Cards */}
+          <div>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-bold text-foreground">2. 选择写作人设</span>
               <Link href="/personas" className="text-xs font-semibold text-primary hover:underline">
-                管理 / 新增人设 →
+                管理人设 →
               </Link>
             </div>
-            <select
-              value={personaKey}
-              onChange={(e) => setPersonaKey(e.target.value)}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
-            >
-              {personas.map((p) => (
-                <option key={p.persona_key} value={p.persona_key}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">首期题材 (Genre)</label>
-            <select
-              value={genre}
-              onChange={(e) => setGenre(e.target.value as typeof genre)}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
-            >
-              <option value="short-story">short-story · 短故事（纯文字）</option>
-              <option value="chat-log">chat-log · 短文 + 聊天截图</option>
-              <option value="profile-card">profile-card · 资料卡截图</option>
-              <option value="ask">ask · 互动提问（不植入）</option>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-3 md:col-span-2 lg:col-span-3">
-            <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
-              <input
-                type="checkbox"
-                checked={wantPr}
-                onChange={(e) => setWantPr(e.target.checked)}
-                disabled={genre === "ask"}
-              />
-              尝试品牌 PR 植入（受本周库存配比 GEN-11 与自然度降级 GEN-9 约束）
-            </label>
-            {wantPr && genre !== "ask" && (
-              <input
-                value={fitPoint}
-                onChange={(e) => setFitPoint(e.target.value)}
-                placeholder="输入具体契合点，如 muay thai / vinyl collecting"
-                className="w-72 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
-              />
-            )}
-          </div>
-        </div>
-
-        <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-          <button
-            onClick={() => void handleGenerate3Variants()}
-            disabled={loadingStep !== null}
-            className="rounded-xl border border-indigo-600 bg-indigo-50 px-4 py-2.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
-          >
-            {loadingStep === "variants" ? "正在生成 3 个变体..." : "⚡ 一次生成 3 个变体对比 (GEN-5)"}
-          </button>
-          <button
-            onClick={() => void handleStep1BuildPlan()}
-            disabled={loadingStep !== null}
-            className="rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
-          >
-            {loadingStep === "plan" ? "正在检索案例库..." : "下一步：检索案例与生成组装计划 →"}
-          </button>
-        </div>
-      </section>
-
-      {variants.length > 0 && (
-        <section className="rounded-2xl border border-indigo-200 bg-white p-5 shadow-sm">
-          <h2 className="mb-3 text-sm font-bold text-slate-900">多变体对比（PRD-v5.1 GEN-5 · 点击选定）</h2>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            {variants.map((v) => {
-              const isSelected = execResult?.candidate?.id === v.result.candidate?.id;
-              return (
-                <div
-                  key={v.variant_index}
-                  className={`flex flex-col justify-between rounded-xl border p-4 text-xs ${
-                    isSelected ? "border-indigo-500 bg-indigo-50/40" : "border-slate-200 bg-slate-50/60"
-                  }`}
-                >
-                  <div>
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="font-bold text-slate-900">变体 #{v.variant_index}</span>
-                      <span className="font-mono text-[11px] text-slate-500">
-                        {v.plan.skeleton_case_id} · AI味 {v.result.gate_report.ai_flavor_score_100 ?? 0}/100
-                      </span>
-                    </div>
-                    <p className="line-clamp-6 whitespace-pre-wrap text-slate-700">{v.result.draft.body}</p>
-                  </div>
+            <div className="grid max-h-56 grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
+              {personas.map((p) => {
+                const selected = p.persona_key === personaKey;
+                const shortName = p.name.split("/")[0].trim();
+                const initials = shortName.slice(0, 2).toUpperCase();
+                return (
                   <button
+                    key={p.id}
+                    type="button"
                     onClick={() => {
-                      setPlan(v.plan);
-                      setExecResult(v.result);
-                      setAllowAccountMismatch(false);
+                      setPersonaKey(p.persona_key);
+                      if (p.account_id && accounts.some((a) => a.id === p.account_id)) {
+                        setSelectedAccountId(p.account_id);
+                      }
                     }}
-                    className={`mt-3 w-full rounded-lg py-1.5 font-semibold ${
-                      isSelected ? "bg-indigo-600 text-white" : "border border-slate-300 bg-white text-slate-700"
-                    }`}
+                    className={cn(
+                      "flex items-start gap-2.5 rounded-md border p-2.5 text-left transition-all",
+                      selected
+                        ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                        : "border-border bg-white hover:border-slate-300 hover:bg-muted/40",
+                    )}
                   >
-                    {isSelected ? "已选定" : "选定此变体"}
+                    <div
+                      className={cn(
+                        "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold",
+                        selected ? "bg-primary text-white" : "bg-slate-900 text-white",
+                      )}
+                    >
+                      {initials}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="truncate text-xs font-bold text-foreground">{shortName}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                          PR≤{Math.round(p.pr_ratio_cap * 100)}%
+                        </span>
+                      </div>
+                      <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-muted-foreground">
+                        {p.backstory || p.name}
+                      </p>
+                    </div>
                   </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* STEP 2: GenerationPlan Preview */}
-      {plan && (
-        <section className="rounded-2xl border border-indigo-200 bg-white p-6 shadow-sm">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-sm font-bold text-slate-900">Step 2 · 检索与组装计划 (GenerationPlan)</h2>
-            <div className="flex flex-wrap gap-2 text-xs">
-              <span className="rounded-full bg-slate-900 px-2.5 py-0.5 font-mono text-white">
-                骨架：{plan.skeleton_case_id} ({plan.skeleton_usage_scope}/{plan.skeleton_valence})
-              </span>
-              <span
-                className={`rounded-full px-2.5 py-0.5 font-semibold ${
-                  plan.post_type === "PR贴" ? "bg-purple-100 text-purple-800" : "bg-slate-100 text-slate-700"
-                }`}
-              >
-                {plan.post_type} · 载体：{plan.embed_carrier}
-              </span>
-              <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-indigo-700">
-                本周 PR 额度：{plan.weekly_pr_used} / {plan.weekly_pr_cap}
-              </span>
+                );
+              })}
             </div>
           </div>
 
-          {plan.downgrade_reason && (
-            <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-              自动降级说明：{plan.downgrade_reason}
+          {/* 3. Genre 4 Visual Cards */}
+          <div>
+            <span className="mb-2 block text-xs font-bold text-foreground">3. 选择题材形式</span>
+            <div className="grid grid-cols-2 gap-2">
+              {GENRE_CARDS.map((g) => {
+                const Icon = g.icon;
+                const active = genre === g.key;
+                return (
+                  <button
+                    key={g.key}
+                    type="button"
+                    onClick={() => {
+                      setGenre(g.key);
+                      if (g.key === "ask") setWantPr(false);
+                    }}
+                    className={cn(
+                      "flex items-start gap-2.5 rounded-md border p-3 text-left transition-all",
+                      active
+                        ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                        : "border-border bg-white hover:border-slate-300 hover:bg-muted/40",
+                    )}
+                  >
+                    <Icon
+                      className={cn("mt-0.5 h-4 w-4 shrink-0", active ? "text-primary" : "text-muted-foreground")}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-foreground">{g.label}</div>
+                      <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{g.desc}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 4. PR Embedding Switch & Fit Point */}
+          <div className="rounded-md border border-border bg-muted/40 p-3.5">
+            <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-semibold text-foreground">
+              <span className="flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5 text-accent-pr" aria-hidden="true" />
+                开启品牌自然植入（生成 PR 贴）
+              </span>
+              <input
+                type="checkbox"
+                checked={wantPr && genre !== "ask"}
+                disabled={genre === "ask"}
+                onChange={(e) => setWantPr(e.target.checked)}
+                className="h-4 w-4 accent-primary"
+              />
+            </label>
+            {genre === "ask" && (
+              <p className="mt-1 text-[11px] text-muted-foreground">互动提问题材默认作为日常互动贴，不做品牌植入。</p>
+            )}
+            {wantPr && genre !== "ask" && (
+              <div className="mt-3 space-y-2">
+                <label htmlFor="studio-fit-point" className="block text-xs font-semibold text-foreground">
+                  <TermHint label={TERMS.fit_point.label} hint={TERMS.fit_point.hint} />（须为具体兴趣/场景）
+                </label>
+                <input
+                  id="studio-fit-point"
+                  value={fitPoint}
+                  onChange={(e) => setFitPoint(e.target.value)}
+                  placeholder="例如：muay thai / vinyl collecting"
+                  className="w-full rounded-md border border-border bg-white px-3 py-1.5 text-xs text-foreground"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {FIT_POINT_SUGGESTIONS.map((fp) => (
+                    <button
+                      key={fp}
+                      type="button"
+                      onClick={() => setFitPoint(fp)}
+                      className="rounded-full border border-accent-pr/25 bg-white px-2 py-0.5 text-[11px] text-purple-900 hover:bg-accent-pr/10"
+                    >
+                      {fp}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 5. Collapsible Advanced Assembly Plan */}
+          <div className="overflow-hidden rounded-md border border-border">
+            <button
+              type="button"
+              onClick={() => setAdvancedOpen((v) => !v)}
+              aria-expanded={advancedOpen}
+              className="flex w-full items-center justify-between bg-muted/30 px-3.5 py-2.5 text-xs font-semibold text-muted-foreground hover:text-foreground"
+            >
+              <span className="flex items-center gap-1.5">
+                {advancedOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                高级：参考骨架与组装计划
+              </span>
+              {plan && <span className="font-mono text-[11px] text-primary">{plan.skeleton_case_id}</span>}
+            </button>
+
+            {advancedOpen && (
+              <div className="space-y-3 border-t border-border bg-white p-3.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">
+                    {plan ? `当前骨架：${plan.skeleton_case_id} · 判定：${plan.post_type}` : "尚未手动抽取骨架"}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={loadingStep !== null}
+                    onClick={() => void handleBuildPlan(true)}
+                  >
+                    <RefreshCw className={cn("h-3 w-3", loadingStep === "plan" && "animate-spin")} />
+                    {plan ? "换一个骨架" : "预览骨架计划"}
+                  </Button>
+                </div>
+
+                {plan && (
+                  <div className="space-y-2">
+                    {plan.downgrade_reason && (
+                      <p className="rounded-sm bg-warning/15 px-2.5 py-1.5 text-[11px] text-amber-950">
+                        自动降级：{plan.downgrade_reason}
+                      </p>
+                    )}
+                    <div className="space-y-1.5">
+                      {plan.elements.map((el) => (
+                        <div key={el.element_id} className="rounded-sm border border-border bg-muted/30 p-2">
+                          <div className="flex items-center justify-between font-mono text-[11px]">
+                            <strong className="text-foreground">{el.element_id}</strong>
+                            <span className="text-muted-foreground">
+                              {el.slot} · {el.role}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-slate-600">{el.mechanism}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Primary Action Buttons */}
+          <div className="flex flex-col gap-2 pt-1 sm:flex-row">
+            <Button
+              variant="default"
+              size="lg"
+              className="flex-1"
+              disabled={loadingStep !== null}
+              onClick={() => void handleGenerate3Variants()}
+            >
+              {loadingStep === "variants" ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Layers className="h-4 w-4" aria-hidden="true" />
+              )}
+              {loadingStep === "variants" ? "正在生成 3 个对比版本…" : "生成 3 个对比版本"}
+            </Button>
+            <Button
+              variant="outline"
+              size="lg"
+              disabled={loadingStep !== null}
+              onClick={() => void handleGenerateSingle()}
+            >
+              {loadingStep === "execute" ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Wand2 className="h-4 w-4" aria-hidden="true" />
+              )}
+              生成单条
+            </Button>
+          </div>
+        </section>
+
+        {/* ==================== RIGHT OUTPUT PANEL ==================== */}
+        <section className="space-y-4 lg:col-span-7">
+          {/* Staged Progress Bar while Generating */}
+          {isGenerating && (
+            <div className="rounded-lg border border-primary/30 bg-white p-5 shadow-sm">
+              <div className="mb-3 flex items-center justify-between text-xs font-bold text-primary">
+                <span className="inline-flex items-center gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  {loadingStep === "variants" ? "正在并行创作 3 个差异化版本…" : "正在创作并执行发布前质检…"}
+                </span>
+                <span className="font-mono">
+                  {stageIdx + 1} / {GENERATION_STAGES.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
+                {GENERATION_STAGES.map((label, idx) => {
+                  const done = idx < stageIdx;
+                  const current = idx === stageIdx;
+                  return (
+                    <div
+                      key={label}
+                      className={cn(
+                        "rounded-md border px-2.5 py-2 text-[11px] font-medium transition-colors",
+                        done
+                          ? "border-success/30 bg-success/10 text-emerald-900"
+                          : current
+                            ? "border-primary bg-primary/10 font-bold text-primary"
+                            : "border-border bg-muted/40 text-muted-foreground",
+                      )}
+                    >
+                      {done ? "✓ " : current ? "● " : `${idx + 1}. `}
+                      {label}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div>
-              <h3 className="mb-2 text-xs font-bold text-slate-700">选中的拆解元素（{plan.elements.length} 个）</h3>
-              <div className="space-y-2">
-                {plan.elements.map((el) => (
-                  <div key={el.element_id} className="rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono font-bold text-indigo-700">{el.element_id}</span>
-                      <span className="rounded bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                        {el.slot} · {el.role} · 权重 {el.weight}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-slate-700">{el.mechanism}</p>
-                    <p className="mt-1 font-mono text-[11px] text-slate-500">模板：{el.pattern}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <h3 className="mb-2 text-xs font-bold text-slate-700">
-                自动注入的继承约束（{plan.inherited_constraints.length} 条）
-              </h3>
-              <ul className="space-y-1.5 rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs text-slate-700">
-                {plan.inherited_constraints.map((c, idx) => (
-                  <li key={idx}>• {c}</li>
-                ))}
-              </ul>
-            </div>
-          </div>
-
-          <div className="mt-5 flex items-center justify-between">
-            <button
-              onClick={() => void handleStep1BuildPlan()}
-              disabled={loadingStep !== null}
-              className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              换一组元素重新组装
-            </button>
-            <button
-              onClick={() => void handleStep2ExecuteGeneration()}
-              disabled={loadingStep !== null}
-              className="rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
-            >
-              {loadingStep === "execute" ? "正在生成文案并执行自动质检…" : "下一步：生成文案并自动质检 →"}
-            </button>
-          </div>
-        </section>
-      )}
-
-      {/* STEP 3 & 4: Draft + Four-Layer Quality Gate + Account Selection & Publish */}
-      {execResult && (
-        <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Generated Draft Preview */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm lg:col-span-7">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-sm font-bold text-slate-900">Step 3 · 生成成稿预览</h2>
-              <span className="font-mono text-xs text-slate-500">
-                {execResult.draft.body.length} / 500 字符 · AI 味 {execResult.gate_report.ai_flavor_score.toFixed(2)}
-              </span>
-            </div>
-            <div className="whitespace-pre-wrap rounded-xl border border-slate-100 bg-slate-50 p-4 text-[15px] leading-relaxed text-slate-900">
-              {execResult.draft.body}
-            </div>
-
-            {execResult.rendered_asset_url && (
-              <div className="mt-4 overflow-hidden rounded-xl border border-slate-200">
-                <div className="bg-slate-100 px-3 py-1.5 text-[11px] font-medium text-slate-600">
-                  确定性渲染资产预览
-                </div>
-                {execResult.rendered_asset_url.endsWith(".png") ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={`${API_BASE}${execResult.rendered_asset_url}`}
-                    alt="Rendered asset"
-                    className="w-full object-contain"
-                  />
-                ) : (
-                  <iframe
-                    src={`${API_BASE}${execResult.rendered_asset_url}`}
-                    title="Rendered asset"
-                    className="h-[380px] w-full bg-white"
-                  />
+          {/* Side-by-Side Variants Comparison */}
+          {variants.length > 0 && (
+            <div className="space-y-3 rounded-lg border border-border bg-white p-4 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-foreground">
+                  <TermHint label={TERMS.gen5.label} hint={TERMS.gen5.hint} />（点选下方任意版本预览与排期）
+                </h2>
+                {variants.length > 1 && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowVariantDiff((v) => !v)}
+                  >
+                    <GitCompare className="h-3.5 w-3.5" aria-hidden="true" />
+                    {showVariantDiff ? "收起差异高亮" : "对比与版本 1 差异"}
+                  </Button>
                 )}
               </div>
-            )}
 
-            {/* Step 4: Account Selector & Publish */}
-            {execResult.gate_report.passed && execResult.candidate && (
-              <div className="mt-6 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
-                <div className="mb-3 flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-emerald-900">Step 4 · 选择发布账号并发布（仅显示 ACTIVE 账号）</h3>
-                  <Link href="/settings/accounts" className="text-xs font-semibold text-primary hover:underline">
-                    管理 / 新增 Threads 账号 →
-                  </Link>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                {variants.map((v, idx) => {
+                  const selected = idx === activeVariantIdx;
+                  const vScore =
+                    v.result.gate_report.ai_flavor_score_100 ?? Math.round(v.result.gate_report.ai_flavor_score * 100);
+                  const passed = v.result.gate_report.passed;
+                  return (
+                    <button
+                      key={v.variant_index}
+                      type="button"
+                      onClick={() => {
+                        setActiveVariantIdx(idx);
+                        setPlan(v.plan);
+                        setExecResult(v.result);
+                        syncAccountFromPlan(v.plan);
+                      }}
+                      className={cn(
+                        "flex flex-col justify-between rounded-md border p-3 text-left transition-all",
+                        selected
+                          ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                          : "border-border bg-white hover:border-slate-300 hover:bg-muted/30",
+                      )}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-1 text-xs">
+                          <span className="font-bold text-foreground">版本 {v.variant_index}</span>
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1 font-semibold",
+                              passed ? "text-emerald-700" : "text-danger",
+                            )}
+                          >
+                            {passed ? <CheckCircle2 className="h-3.5 w-3.5" /> : <ShieldAlert className="h-3.5 w-3.5" />}
+                            {passed ? "通过" : "阻断"}
+                          </span>
+                        </div>
+                        <div className="mt-1 font-mono text-[11px] text-muted-foreground">
+                          骨架 {v.plan.skeleton_case_id} · {v.plan.post_type}
+                        </div>
+                        <p className="mt-2 line-clamp-4 text-xs leading-relaxed text-slate-700">
+                          {v.result.draft.body}
+                        </p>
+                      </div>
+                      <div className="mt-3 pt-2">
+                        <ScoreMeter label="AI 味" score={vScore} threshold={40} />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {showVariantDiff && variants.length > 1 && (
+                <div className="border-t border-border pt-3">
+                  <VersionDiffViewer
+                    oldLabel="版本 1"
+                    oldText={variants[0].result.draft.body}
+                    newLabel={`版本 ${activeVariantIdx === 0 ? 2 : activeVariantIdx + 1}`}
+                    newText={variants[activeVariantIdx === 0 ? 1 : activeVariantIdx].result.draft.body}
+                  />
                 </div>
+              )}
+            </div>
+          )}
 
-                {hasAccountMismatch && (
-                  <label className="mb-3 flex cursor-pointer items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950">
-                    <input
-                      type="checkbox"
-                      className="mt-0.5"
-                      checked={allowAccountMismatch}
-                      onChange={(e) => setAllowAccountMismatch(e.target.checked)}
+          {/* Selected Draft Threads Preview + Action Strip */}
+          {!execResult && !isGenerating ? (
+            <div className="flex min-h-[420px] flex-col items-center justify-center rounded-lg border border-dashed border-border bg-white p-10 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+                <Wand2 className="h-6 w-6" aria-hidden="true" />
+              </div>
+              <h2 className="mt-4 text-base font-bold text-foreground">准备就绪，开始创作</h2>
+              <p className="mt-1 max-w-md text-sm text-muted-foreground">
+                在左侧输入主题并选择人设与题材，点击「生成 3 个对比版本」即可并排查看不同参考骨架的成稿与自动质检结果。
+              </p>
+            </div>
+          ) : (
+            execResult && (
+              <div className="space-y-4">
+                {/* Summary Strip */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-white px-4 py-3 shadow-sm">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge
+                      dict={CANDIDATE_STATUS}
+                      value={execResult.candidate?.review_status ?? (execResult.gate_report.passed ? "PENDING_REVIEW" : "GATE_BLOCKED")}
                     />
-                    <span>
-                      <strong>人设与账号不一致警示：</strong>当前文案按人设「{plan?.persona_key}」生成，所选发布账号与该人设默认绑定账号不一致，请勾选确认跨账号发布。
-                    </span>
-                  </label>
-                )}
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <select
-                    value={selectedAccountId}
-                    onChange={(e) => {
-                      setSelectedAccountId(e.target.value);
-                      setAllowAccountMismatch(false);
-                    }}
-                    className="min-w-[260px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
-                  >
-                    {accounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.handle} · {acc.display_name} ({acc.status})
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    onClick={() => void handleApproveAndPublish()}
-                    disabled={loadingStep !== null || !selectedAccountId || (hasAccountMismatch && !allowAccountMismatch)}
-                    className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                  >
-                    {loadingStep === "publish" ? "正在发布到 Threads..." : "直接通过并立即发布"}
-                  </button>
-                  <Link
-                    href="/review"
-                    className="rounded-md bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary/90"
-                  >
-                    前往待审核细审 →
-                  </Link>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Four-Layer Quality Gate Pipeline Report */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm lg:col-span-5">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-sm font-bold text-slate-900">四层质量门禁流水线 (L1–L4)</h2>
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                  execResult.gate_report.passed ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
-                }`}
-              >
-                {execResult.gate_report.passed ? "全部通过" : `阻断于 ${execResult.gate_report.blocked_layer}`}
-              </span>
-            </div>
-            <div className="space-y-2">
-              {execResult.gate_report.checks.map((chk, idx) => (
-                <div
-                  key={idx}
-                  className={`rounded-lg border px-3 py-2 text-xs ${
-                    chk.passed ? "border-slate-100 bg-slate-50" : "border-rose-200 bg-rose-50"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-bold text-slate-800">
-                      [{chk.layer}] {chk.rule_id}
-                    </span>
-                    <span className={chk.passed ? "font-semibold text-emerald-600" : "font-semibold text-rose-600"}>
-                      {chk.passed ? "✓ PASS" : "✕ BLOCKED"}
-                    </span>
+                    {plan && <StatusBadge dict={POST_TYPE_META} value={plan.post_type} />}
+                    {plan && (
+                      <span className="font-mono text-xs text-muted-foreground">参考骨架：{plan.skeleton_case_id}</span>
+                    )}
                   </div>
-                  <p className="mt-1 text-slate-600">{chk.message}</p>
+                  <div className="w-40">
+                    <ScoreMeter label="AI 味" score={aiScore100} threshold={40} />
+                  </div>
                 </div>
-              ))}
+
+                {/* Threads Native Preview */}
+                <ThreadsPostPreview
+                  handle={targetAccount?.handle || "@demo_account"}
+                  displayName={targetAccount?.display_name || activePersona?.name}
+                  avatarUrl={targetAccount?.avatar_url}
+                  body={execResult.draft.body}
+                  renderedAssetUrl={execResult.rendered_asset_url}
+                  apiBase={API_BASE}
+                  isEditing={false}
+                  editedBody={execResult.draft.body}
+                  onEditedBodyChange={() => {}}
+                  onStartEdit={() => toast.info("请点击下方「前往待审核细审」进行就地改字与局部重写")}
+                  onCancelEdit={() => {}}
+                  onSaveEdit={() => {}}
+                  fitPoint={execResult.draft.fit_point}
+                />
+
+                {/* Next Step Decision Strip */}
+                {execResult.gate_report.passed && execResult.candidate ? (
+                  <div className="space-y-3 rounded-lg border border-border bg-white p-4 shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-foreground">选定此版本 · 后续操作</span>
+                      <Link href="/settings/accounts" className="text-xs font-semibold text-primary hover:underline">
+                        管理 Threads 账号 →
+                      </Link>
+                    </div>
+
+                    {hasAccountMismatch && (
+                      <label className="flex cursor-pointer items-start gap-2 rounded-md border border-warning/40 bg-warning/15 p-2.5 text-xs text-amber-950">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={allowAccountMismatch}
+                          onChange={(e) => setAllowAccountMismatch(e.target.checked)}
+                        />
+                        <span>所选账号与当前人设默认绑定账号不一致，勾选以确认跨账号排期/发布。</span>
+                      </label>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label="选择目标发布账号"
+                        value={selectedAccountId}
+                        onChange={(e) => {
+                          setSelectedAccountId(e.target.value);
+                          setAllowAccountMismatch(false);
+                        }}
+                        className="min-w-[220px] flex-1 rounded-md border border-border bg-white px-3 py-2 text-xs font-medium"
+                      >
+                        {accounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.handle} · {acc.display_name}（{acc.timezone}）
+                          </option>
+                        ))}
+                      </select>
+
+                      <Button asChild variant="default">
+                        <Link href="/review">送去待审核细审 →</Link>
+                      </Button>
+
+                      <Button
+                        variant="outline"
+                        disabled={loadingStep !== null || !selectedAccountId || (hasAccountMismatch && !allowAccountMismatch)}
+                        onClick={() => void handleScheduleSelected()}
+                      >
+                        <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+                        {loadingStep === "schedule" ? "排期中…" : "一键按时区排期"}
+                      </Button>
+
+                      <Button
+                        variant={runtimeMode?.publish_dry_run === false ? "destructiveOutline" : "ghost"}
+                        disabled={loadingStep !== null || !selectedAccountId || (hasAccountMismatch && !allowAccountMismatch)}
+                        onClick={() => setConfirmImmediateOpen(true)}
+                      >
+                        <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                        立即发布…
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-danger/30 bg-danger/5 p-4 text-xs text-rose-900">
+                    <div className="flex items-center justify-between gap-2">
+                      <strong>自动质检未通过，已阻断直接发布</strong>
+                      <Button variant="outline" size="sm" asChild>
+                        <Link href="/review">去待审核修改并复检 →</Link>
+                      </Button>
+                    </div>
+                    <ul className="mt-2 space-y-1">
+                      {execResult.gate_report.checks
+                        .filter((c) => !c.passed)
+                        .map((c, idx) => (
+                          <li key={idx}>• {c.message}</li>
+                        ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )
+          )}
+        </section>
+      </div>
+
+      {/* High-Risk Immediate Publish Confirm Dialog */}
+      <ConfirmDialog
+        open={confirmImmediateOpen}
+        onOpenChange={setConfirmImmediateOpen}
+        title={runtimeMode?.publish_dry_run === false ? "确认跳过审核并立即公开发布" : "确认跳过审核执行演练发布"}
+        description={
+          <div className="space-y-2">
+            <p>
+              目标发布账号：
+              <strong className="font-mono text-foreground">
+                {targetAccount ? `${targetAccount.handle} (${targetAccount.display_name})` : selectedAccountId}
+              </strong>
+            </p>
+            <div
+              className={cn(
+                "rounded-md border px-3 py-2 text-xs font-semibold",
+                runtimeMode?.publish_dry_run === false
+                  ? "border-danger/40 bg-danger/10 text-danger"
+                  : "border-success/30 bg-success/10 text-emerald-800",
+              )}
+            >
+              {runtimeMode?.publish_dry_run === false
+                ? "当前处于【真实发布模式】：将立即调用 Threads 官方接口对外发帖，不可撤回！"
+                : "当前处于【演练模式】：不会向真实 Threads 账号发帖。"}
             </div>
           </div>
-        </section>
-      )}
+        }
+        tone={runtimeMode?.publish_dry_run === false ? "danger" : "warning"}
+        confirmLabel={runtimeMode?.publish_dry_run === false ? "确认立即真实发布" : "确认演练发布"}
+        loading={loadingStep === "publish"}
+        onConfirm={handleImmediatePublish}
+      />
     </main>
   );
 }

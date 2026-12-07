@@ -1,5 +1,5 @@
-import AnalyticsView from "@/components/views/AnalyticsView";
+import InboxView from "@/components/views/InboxView";
 
 export default function InboxPage() {
-  return <AnalyticsView initialTab="posts" inboxMode />;
+  return <InboxView />;
 }

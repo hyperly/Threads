@@ -210,3 +210,96 @@ def test_u0_runtime_mode_endpoint_exposes_dry_run_without_secrets(client):
     # Zero secret keys leaked
     dumped = str(data).lower()
     assert "api_key" not in dumped and "token" not in dumped and "secret" not in dumped
+
+
+def test_u1_4_overview_health_wall_and_daily_trends(client):
+    r7 = client.get("/api/v1/overview?trend_days=7")
+    assert r7.status_code == 200, r7.text
+    d7 = r7.json()
+    assert d7["trend_days"] == 7
+    assert len(d7["daily_trends"]) == 7
+    assert isinstance(d7["account_health"], list)
+    if d7["account_health"]:
+        h0 = d7["account_health"][0]
+        assert h0["token_health"] in {"healthy", "expiring", "expired", "missing"}
+        assert h0["keepalive_status"] in {"fresh", "stale", "never"}
+        assert h0["daily_quota_limit"] == 50
+        assert h0["published_last_24h"] >= 0
+    if d7["account_ratios"]:
+        assert 0.0 <= d7["account_ratios"][0]["pr_ratio_cap"] <= 1.0
+
+    r30 = client.get("/api/v1/overview?trend_days=30")
+    assert r30.status_code == 200, r30.text
+    d30 = r30.json()
+    assert d30["trend_days"] == 30
+    assert len(d30["daily_trends"]) == 30
+
+
+def test_u2_inbox_comments_ignore_and_candidates_library(client, db_session):
+    from datetime import datetime, timezone
+    from sqlalchemy import select
+    from app.models.account import Account
+    from app.models.candidate import Candidate
+    from app.models.memory_engage import PostComment
+    from app.models.publish import PublishTask
+
+    acc = db_session.scalar(select(Account).limit(1))
+    if acc is None:
+        acc = Account(handle="u2_tester", display_name="U2 Tester", oauth_access_token="tok_u2")
+        db_session.add(acc)
+        db_session.flush()
+
+    cand = Candidate(
+        account_id=acc.id,
+        genre="short-story",
+        post_type="日常贴",
+        body="late night walk by the river, forgot my umbrella again.",
+        review_status="APPROVED",
+        ai_flavor_score=0.12,
+    )
+    db_session.add(cand)
+    db_session.flush()
+
+    task = PublishTask(
+        candidate_id=cand.id,
+        account_id=acc.id,
+        scheduled_at=datetime.now(timezone.utc),
+        status="PUBLISHED",
+        threads_post_id="th_u2_post_1",
+        published_at=datetime.now(timezone.utc),
+    )
+    db_session.add(task)
+    db_session.flush()
+
+    comment = PostComment(
+        publish_task_id=task.id,
+        account_id=acc.id,
+        threads_post_id="th_u2_post_1",
+        threads_comment_id="th_u2_cmt_1",
+        author_username="reader_u2",
+        comment_text="is this an ad or real?",
+        is_skepticism=True,
+        status="PENDING",
+    )
+    db_session.add(comment)
+    db_session.commit()
+
+    # 1. Candidates library endpoint with filters
+    r_cands = client.get("/api/v1/candidates", params={"review_status": "APPROVED", "q": "umbrella"})
+    assert r_cands.status_code == 200, r_cands.text
+    cands_list = r_cands.json()
+    assert any(c["id"] == cand.id for c in cands_list)
+
+    # 2. Inbox comments list endpoint
+    r_inbox = client.get("/api/v1/engage/comments", params={"only_skepticism": "true"})
+    assert r_inbox.status_code == 200, r_inbox.text
+    inbox_list = r_inbox.json()
+    matched = [c for c in inbox_list if c["id"] == comment.id]
+    assert len(matched) == 1
+    assert matched[0]["account_handle"] == acc.handle
+    assert "umbrella" in matched[0]["post_body_preview"]
+
+    # 3. Ignore comment endpoint
+    r_ign = client.post(f"/api/v1/engage/comments/{comment.id}/ignore")
+    assert r_ign.status_code == 200, r_ign.text
+    assert r_ign.json()["status"] == "IGNORED"

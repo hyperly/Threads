@@ -9,12 +9,16 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
-from app.models.account import Account
+from app.models.account import Account, Persona
 from app.models.candidate import Candidate
 from app.models.case import CaseAdmissionAudit, CaseElement, ReferenceCase
 from app.models.memory_engage import DailyFollowerSnapshot, PostComment
 from app.models.publish import ElementFeedback, PublishTask
-from app.services.threads_publisher import _raise_safe_graph_error
+from app.services.threads_publisher import (
+    DAILY_ACCOUNT_QUOTA,
+    _raise_safe_graph_error,
+    get_account_circuit_open_until,
+)
 from app.schemas.analytics import (
     CaseReviewConclusionRequest,
     CaseReviewConclusionResponse,
@@ -28,8 +32,10 @@ from app.schemas.analytics import (
 from app.schemas.memory_engage import (
     DailyFollowerOut,
     DailyFollowerRecordRequest,
+    OverviewAccountHealth,
     OverviewAccountRatio,
     OverviewAlertItem,
+    OverviewDailyTrendPoint,
     OverviewDashboardResponse,
     OverviewScheduledItem,
     PostInsightsSnapshotOut,
@@ -709,12 +715,14 @@ def get_published_posts_analytics(
     )
 
 
-def get_overview_dashboard(db: Session) -> OverviewDashboardResponse:
-    """PG-01 Overview Dashboard: pending review, today/tomorrow schedule, alerts, weekly ratios, top posts."""
+def get_overview_dashboard(db: Session, *, trend_days: int = 7) -> OverviewDashboardResponse:
+    """Today Overview Dashboard: pending review, schedule, alerts, account health wall, weekly ratios, trends, top posts."""
 
+    trend_days = max(7, min(30, int(trend_days)))
     now = datetime.now(timezone.utc)
     tomorrow_end = now + timedelta(days=2)
     week_ago = now - timedelta(days=7)
+    cutoff_24h = now - timedelta(hours=24)
 
     pending_review = (
         db.scalar(select(func.count(Candidate.id)).where(Candidate.review_status.in_(["DRAFT", "PENDING_REVIEW"])))
@@ -729,6 +737,15 @@ def get_overview_dashboard(db: Session) -> OverviewDashboardResponse:
 
     accounts = list(db.scalars(select(Account).order_by(Account.created_at.asc())).all())
     accounts_map = {a.id: a for a in accounts}
+
+    # Persona PR caps per account (defaults to 0.20)
+    personas = list(db.scalars(select(Persona)).all())
+    pr_cap_by_acct: dict[str, float] = {}
+    for p in personas:
+        if p.account_id:
+            current = pr_cap_by_acct.get(p.account_id)
+            cap = float(p.pr_ratio_cap) if p.pr_ratio_cap is not None else 0.20
+            pr_cap_by_acct[p.account_id] = max(current, cap) if current is not None else cap
 
     # Today & tomorrow scheduled tasks
     upcoming_tasks = list(
@@ -761,10 +778,50 @@ def get_overview_dashboard(db: Session) -> OverviewDashboardResponse:
         for t in upcoming_tasks
     ]
 
-    # Alerts: token expiring < 7 days, failed tasks
+    # 24h published counts & 7d failed counts per account for Health Wall
+    published_24h_rows = db.execute(
+        select(PublishTask.account_id, func.count(PublishTask.id))
+        .where(
+            PublishTask.status == "PUBLISHED",
+            PublishTask.published_at.is_not(None),
+            PublishTask.published_at >= cutoff_24h,
+        )
+        .group_by(PublishTask.account_id)
+    ).all()
+    published_24h_by_acct: dict[str, int] = {aid: int(cnt) for aid, cnt in published_24h_rows if aid}
+
+    failed_7d_rows = db.execute(
+        select(PublishTask.account_id, func.count(PublishTask.id))
+        .where(
+            PublishTask.status == "FAILED",
+            PublishTask.created_at >= week_ago,
+        )
+        .group_by(PublishTask.account_id)
+    ).all()
+    failed_7d_by_acct: dict[str, int] = {aid: int(cnt) for aid, cnt in failed_7d_rows if aid}
+
+    # Alerts + Account Health Wall
     alerts: list[OverviewAlertItem] = []
+    account_health: list[OverviewAccountHealth] = []
     for a in accounts:
+        has_token = bool((a.oauth_access_token or "").strip())
         exp = _as_utc(a.oauth_token_expires_at)
+        token_days_left: int | None = None
+        if not has_token:
+            token_health = "missing"
+        elif exp is None:
+            token_health = "healthy"
+        else:
+            delta_sec = (exp - now).total_seconds()
+            token_days_left = int(delta_sec // 86400)
+            if delta_sec <= 0:
+                token_health = "expired"
+                token_days_left = 0
+            elif delta_sec <= 7 * 86400:
+                token_health = "expiring"
+            else:
+                token_health = "healthy"
+
         if exp is not None and (exp - now) <= timedelta(days=7):
             days_left = max(0, (exp - now).days)
             alerts.append(
@@ -772,9 +829,51 @@ def get_overview_dashboard(db: Session) -> OverviewDashboardResponse:
                     severity="error" if days_left <= 1 else "warning",
                     category="TOKEN_EXPIRING",
                     account_handle=a.handle,
-                    message=f"账号 @{a.handle} 的 OAuth Token 将在 {days_left} 天内过期，请前往 Test API 页刷新",
+                    message=f"账号 @{a.handle} 的授权凭证将在 {days_left} 天内过期，请前往「Threads 账号」或「集成与诊断」刷新授权",
                 )
             )
+
+        last_check = _as_utc(a.last_permission_check_at)
+        if last_check is None:
+            keepalive_status = "never"
+        elif (now - last_check) <= timedelta(days=7):
+            keepalive_status = "fresh"
+        else:
+            keepalive_status = "stale"
+
+        circuit_open = get_account_circuit_open_until(a.id, now)
+        if circuit_open is not None:
+            alerts.append(
+                OverviewAlertItem(
+                    severity="error",
+                    category="CIRCUIT_OPEN",
+                    account_handle=a.handle,
+                    message=f"账号 @{a.handle} 因接口限流处于熔断保护期，预计 {circuit_open.strftime('%H:%M UTC')} 自动恢复",
+                )
+            )
+
+        account_health.append(
+            OverviewAccountHealth(
+                account_id=a.id,
+                handle=a.handle,
+                display_name=a.display_name,
+                avatar_url=a.avatar_url,
+                role=a.role or "日常号",
+                status=a.status or "ACTIVE",
+                timezone=a.timezone or "America/New_York",
+                has_token=has_token,
+                token_expires_at=exp,
+                token_days_left=token_days_left,
+                token_health=token_health,  # type: ignore[arg-type]
+                last_permission_check_at=last_check,
+                keepalive_status=keepalive_status,  # type: ignore[arg-type]
+                published_last_24h=published_24h_by_acct.get(a.id, 0),
+                daily_quota_limit=DAILY_ACCOUNT_QUOTA,
+                circuit_open_until=circuit_open,
+                failed_tasks_7d=failed_7d_by_acct.get(a.id, 0),
+            )
+        )
+
     failed_tasks = list(
         db.scalars(
             select(PublishTask)
@@ -837,18 +936,61 @@ def get_overview_dashboard(db: Session) -> OverviewDashboardResponse:
                 weekly_daily_count=daily_cnt,
                 weekly_pr_count=pr_cnt,
                 weekly_pr_ratio=round(pr_cnt / total_cnt, 2) if total_cnt > 0 else 0.0,
+                pr_ratio_cap=round(pr_cap_by_acct.get(a.id, 0.20), 2),
                 latest_followers=latest_f.followers_count if latest_f else None,
                 followers_delta=latest_f.delta_followers if latest_f else None,
                 recent_views_total=views_by_acct.get(a.id, 0),
             )
         )
 
+    # Daily trend series (last `trend_days` UTC dates inclusive)
+    today_utc = now.date()
+    start_date = today_utc - timedelta(days=trend_days - 1)
+    trend_buckets: dict[str, OverviewDailyTrendPoint] = {}
+    for offset in range(trend_days):
+        d_str = (start_date + timedelta(days=offset)).isoformat()
+        trend_buckets[d_str] = OverviewDailyTrendPoint(date=d_str)
+
+    for p in posts_analytics.items:
+        if p.is_deleted or p.published_at is None:
+            continue
+        pub_dt = _as_utc(p.published_at)
+        if pub_dt is None:
+            continue
+        d_str = pub_dt.date().isoformat()
+        bucket = trend_buckets.get(d_str)
+        if bucket is None:
+            continue
+        bucket.published_count += 1
+        if p.post_type == "PR贴":
+            bucket.pr_count += 1
+        else:
+            bucket.daily_count += 1
+        bucket.views += int(p.views or 0)
+        bucket.engagement += int(p.engagement or 0)
+
+    follower_snaps = list(
+        db.scalars(
+            select(DailyFollowerSnapshot).where(DailyFollowerSnapshot.snapshot_date >= start_date)
+        ).all()
+    )
+    for snap in follower_snaps:
+        d_str = snap.snapshot_date.isoformat()
+        bucket = trend_buckets.get(d_str)
+        if bucket is not None and snap.delta_followers is not None:
+            bucket.followers_delta += int(snap.delta_followers)
+
+    daily_trends = list(trend_buckets.values())
+
     return OverviewDashboardResponse(
         pending_review_count=pending_review,
         pending_comments_count=pending_comments,
         published_total_count=published_total,
+        trend_days=trend_days,
         today_tomorrow_schedule=schedule_items,
         alerts=alerts,
         account_ratios=account_ratios,
+        account_health=account_health,
+        daily_trends=daily_trends,
         top_posts_by_views=posts_analytics.items[:5],
     )

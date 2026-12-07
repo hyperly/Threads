@@ -1,860 +1,1245 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import * as Dialog from "@radix-ui/react-dialog";
+import { flexRender, type SortingState } from "@tanstack/react-table";
 import {
-  AccountItem,
-  approveCommentReply,
+  getCoreRowModel,
+  getSortedRowModel,
+  useLegacyTable,
+  type LegacyColumnDef,
+} from "@tanstack/react-table/legacy";
+import { toast } from "sonner";
+import {
+  AlertTriangle,
+  ArrowUpDown,
+  BarChart3,
+  BookMarked,
+  Brain,
+  Download,
+  ExternalLink,
+  Plus,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+  TrendingUp,
+  Users,
+  X,
+} from "lucide-react";
+import {
+  Area,
+  Bar,
+  CartesianGrid,
+  ComposedChart,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+
+import { ConfirmDialog } from "@/components/biz/ConfirmDialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
   checkMemoryContradictions,
   ContradictionCheckResult,
   createMemory,
-  DailyFollowerItem,
   deleteMemory,
   deletePublishedPost,
-  draftCommentReply,
-  ElementAnalyticsBoard,
   fetchAccounts,
   fetchDailyFollowers,
   fetchElementAnalytics,
   fetchMemories,
-  fetchPostComments,
   fetchPublishedPostsAnalytics,
   importAccountHistory,
-  PostCommentItem,
   PostMemoryItem,
   PublishedPostAnalyticsItem,
-  PublishedPostsAnalyticsResponse,
   recordDailyFollowers,
   submitReviewConclusion,
-  syncPostComments,
   triggerInsightsCollect,
 } from "@/lib/api";
+import { errorMessage } from "@/lib/api/errors";
+import { GENRE_LABELS } from "@/lib/dictionaries/terms";
 
 type TabKey = "posts" | "followers" | "memory" | "elements";
 
+function fmtHandle(h: string) {
+  if (!h) return "@unknown";
+  return h.startsWith("@") ? h : `@${h}`;
+}
+
+function fmtDateTime(iso: string | null) {
+  if (!iso) return "-";
+  return new Date(iso).toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function fmtPct(rate: number | null) {
+  if (rate === null || rate === undefined) return "-";
+  return `${(rate * 100).toFixed(2)}%`;
+}
+
+interface SimpleTooltipProps {
+  active?: boolean;
+  label?: string;
+  payload?: Array<{ name?: string; value?: number | string; color?: string }>;
+}
+
+function ChartTooltip({ active, label, payload }: SimpleTooltipProps) {
+  if (!active || !payload || payload.length === 0) return null;
+  return (
+    <div className="rounded-md border border-border bg-white/95 p-2.5 text-xs shadow-md">
+      <p className="mb-1 font-semibold text-foreground">{label}</p>
+      {payload.map((entry, idx) => (
+        <div key={idx} className="flex items-center justify-between gap-4">
+          <span className="flex items-center gap-1.5 text-muted-foreground">
+            <span
+              className="inline-block h-2 w-2 rounded-full"
+              style={{ backgroundColor: entry.color || "#4f46e5" }}
+            />
+            {entry.name}
+          </span>
+          <span className="font-mono font-semibold text-foreground">
+            {typeof entry.value === "number" ? entry.value.toLocaleString() : entry.value}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function AnalyticsView({
   initialTab = "posts",
-  inboxMode = false,
 }: {
   initialTab?: TabKey;
   inboxMode?: boolean;
 }) {
+  const queryClient = useQueryClient();
   const [tab, setTab] = useState<TabKey>(initialTab);
-  const [accounts, setAccounts] = useState<AccountItem[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
-  const [loading, setLoading] = useState(false);
-  const [msg, setMsg] = useState("");
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  // PG-10 Published Posts & ENGAGE
-  const [sortBy, setSortBy] = useState<"views" | "engagement" | "published_at">("views");
-  const [postsData, setPostsData] = useState<PublishedPostsAnalyticsResponse | null>(null);
+  // Posts tab state
+  const [postSearch, setPostSearch] = useState("");
+  const [postTypeFilter, setPostTypeFilter] = useState("");
+  const [sorting, setSorting] = useState<SortingState>([{ id: "views", desc: true }]);
   const [activePost, setActivePost] = useState<PublishedPostAnalyticsItem | null>(null);
-  const [comments, setComments] = useState<PostCommentItem[]>([]);
-  const [replyEdits, setReplyEdits] = useState<Record<string, string>>({});
   const [deleteReason, setDeleteReason] = useState("");
-  const [deleteConfirm, setDeleteConfirm] = useState(false);
+  const [confirmDeletePost, setConfirmDeletePost] = useState<PublishedPostAnalyticsItem | null>(null);
 
-  // DATA-1 Followers
-  const [followers, setFollowers] = useState<DailyFollowerItem[]>([]);
+  // Followers tab state
   const [followerCountInput, setFollowerCountInput] = useState("");
 
-  // MEM Post Memory & Contradiction Check
-  const [memories, setMemories] = useState<PostMemoryItem[]>([]);
+  // Memory tab state
   const [newMemoryBody, setNewMemoryBody] = useState("");
+  const [newMemoryTag, setNewMemoryTag] = useState("");
   const [contradictionDraft, setContradictionDraft] = useState("");
   const [contradictionRes, setContradictionRes] = useState<ContradictionCheckResult | null>(null);
+  const [confirmDeleteMem, setConfirmDeleteMem] = useState<PostMemoryItem | null>(null);
 
-  // FB-1 ~ FB-4 Element Board
-  const [board, setBoard] = useState<ElementAnalyticsBoard | null>(null);
-  const [wbCaseId, setWbCaseId] = useState("TH-DATING-005");
+  // Elements tab state
+  const [wbCaseId, setWbCaseId] = useState("");
   const [wbPostIds, setWbPostIds] = useState("");
   const [wbConstraint, setWbConstraint] = useState("");
+  const [wbSummary, setWbSummary] = useState("");
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [acctList, postsRes, flwList, memList, elemBoard] = await Promise.all([
-        fetchAccounts(),
-        fetchPublishedPostsAnalytics({ account_id: selectedAccountId || undefined, sort_by: sortBy }),
-        fetchDailyFollowers(selectedAccountId || undefined),
-        fetchMemories(selectedAccountId || undefined),
-        fetchElementAnalytics(),
-      ]);
-      setAccounts(acctList);
-      setPostsData(postsRes);
-      setFollowers(flwList);
-      setMemories(memList);
-      setBoard(elemBoard);
-      if (!selectedAccountId && acctList.length > 0) {
-        setSelectedAccountId(acctList[0].id);
+  const { data: accounts = [] } = useQuery({
+    queryKey: ["accounts"],
+    queryFn: () => fetchAccounts(),
+    staleTime: 60_000,
+  });
+
+  const activeAccountIdForWrite = selectedAccountId || accounts[0]?.id || "";
+
+  const {
+    data: postsData,
+    isLoading: postsLoading,
+    isFetching: postsFetching,
+    refetch: refetchPosts,
+  } = useQuery({
+    queryKey: ["analytics-posts", selectedAccountId],
+    queryFn: () =>
+      fetchPublishedPostsAnalytics({
+        account_id: selectedAccountId || undefined,
+        sort_by: "views",
+      }),
+    staleTime: 30_000,
+  });
+
+  const { data: followers = [], isLoading: followersLoading } = useQuery({
+    queryKey: ["analytics-followers", selectedAccountId],
+    queryFn: () => fetchDailyFollowers(selectedAccountId || undefined),
+    staleTime: 30_000,
+  });
+
+  const { data: memories = [], isLoading: memoriesLoading } = useQuery({
+    queryKey: ["analytics-memories", selectedAccountId],
+    queryFn: () => fetchMemories(selectedAccountId || undefined),
+    staleTime: 30_000,
+  });
+
+  const { data: board, isLoading: boardLoading } = useQuery({
+    queryKey: ["analytics-elements"],
+    queryFn: () => fetchElementAnalytics(),
+    staleTime: 30_000,
+  });
+
+  const filteredPosts = useMemo(() => {
+    const q = postSearch.trim().toLowerCase();
+    return (postsData?.items ?? []).filter((p) => {
+      if (postTypeFilter && p.post_type !== postTypeFilter) return false;
+      if (q) {
+        const hay = `${p.body} ${p.account_handle} ${p.genre}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
-    } catch (err) {
-      setMsg(`加载数据失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedAccountId, sortBy]);
+      return true;
+    });
+  }, [postsData, postSearch, postTypeFilter]);
 
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+  const columns = useMemo<LegacyColumnDef<PublishedPostAnalyticsItem>[]>(
+    () => [
+      {
+        accessorKey: "body",
+        header: "帖子内容",
+        enableSorting: false,
+        cell: ({ row }) => {
+          const p = row.original;
+          return (
+            <div className="max-w-md">
+              <div className="mb-1 flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-semibold text-foreground">
+                  {fmtHandle(p.account_handle)}
+                </span>
+                <Badge tone={p.post_type === "PR贴" ? "pr" : "muted"}>
+                  {p.post_type === "PR贴" ? "PR 贴" : "日常贴"}
+                </Badge>
+                {p.genre && (
+                  <span className="text-xs text-muted-foreground">
+                    {GENRE_LABELS[p.genre] ?? p.genre}
+                  </span>
+                )}
+                {p.is_deleted && <Badge tone="danger">已删帖</Badge>}
+                {p.skepticism_comments_count > 0 && (
+                  <Badge tone="warning">质疑 {p.skepticism_comments_count}</Badge>
+                )}
+              </div>
+              <p className="line-clamp-2 text-sm text-slate-700">{p.body}</p>
+            </div>
+          );
+        },
+      },
+      {
+        id: "views",
+        accessorFn: (row) => row.views ?? -1,
+        header: "浏览量",
+        cell: ({ row }) => (
+          <span className="font-mono text-sm font-bold text-primary">
+            {row.original.views !== null ? row.original.views.toLocaleString() : "-"}
+          </span>
+        ),
+      },
+      {
+        accessorKey: "engagement",
+        header: "互动数",
+        cell: ({ row }) => (
+          <span className="font-mono text-sm text-foreground">
+            {row.original.engagement.toLocaleString()}
+          </span>
+        ),
+      },
+      {
+        id: "engagement_rate",
+        accessorFn: (row) => row.engagement_rate ?? -1,
+        header: "互动率",
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-muted-foreground">
+            {fmtPct(row.original.engagement_rate)}
+          </span>
+        ),
+      },
+      {
+        id: "views_median_ratio",
+        accessorFn: (row) => row.views_median_ratio ?? -1,
+        header: "相对本号中位数",
+        cell: ({ row }) => {
+          const r = row.original.views_median_ratio;
+          if (r === null) return <Badge tone="muted">样本不足</Badge>;
+          return (
+            <Badge tone={r >= 1.5 ? "success" : r >= 0.8 ? "info" : "warning"}>
+              {r}x 中位数
+            </Badge>
+          );
+        },
+      },
+      {
+        id: "published_at",
+        accessorFn: (row) => (row.published_at ? new Date(row.published_at).getTime() : 0),
+        header: "发布时间",
+        cell: ({ row }) => (
+          <span className="whitespace-nowrap font-mono text-xs text-muted-foreground">
+            {fmtDateTime(row.original.published_at)}
+          </span>
+        ),
+      },
+      {
+        id: "actions",
+        header: "",
+        enableSorting: false,
+        cell: ({ row }) => (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setActivePost(row.original);
+              setDeleteReason("");
+            }}
+          >
+            详情
+          </Button>
+        ),
+      },
+    ],
+    [],
+  );
 
-  const openPostDetail = async (post: PublishedPostAnalyticsItem) => {
-    setActivePost(post);
-    setDeleteReason("");
-    setDeleteConfirm(false);
+  const table = useLegacyTable({
+    data: filteredPosts,
+    columns,
+    state: { sorting },
+    onSortingChange: setSorting,
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+  });
+
+  const followerChartData = useMemo(() => {
+    return [...followers]
+      .sort((a, b) => a.snapshot_date.localeCompare(b.snapshot_date))
+      .map((f) => ({
+        date: f.snapshot_date.slice(5),
+        followers: f.followers_count,
+        delta: f.delta_followers ?? 0,
+      }));
+  }, [followers]);
+
+  const elementChartData = useMemo(() => {
+    return (board?.items ?? []).slice(0, 8).map((el) => {
+      const eng = el.total_likes + el.total_replies + el.total_reposts + el.total_quotes;
+      const denom = Math.max(1, el.published_posts_count || el.use_count || 1);
+      return {
+        name: `${el.case_id.slice(-6)} · ${el.role}`,
+        avgViews: Math.round(el.total_views / denom),
+        avgEngagement: Math.round(eng / denom),
+      };
+    });
+  }, [board]);
+
+  const handleCollectInsights = async () => {
+    setBusyKey("collect");
     try {
-      const list = await fetchPostComments(post.publish_task_id);
-      setComments(list);
-      const map: Record<string, string> = {};
-      list.forEach((c) => {
-        if (c.reply_draft) map[c.id] = c.reply_draft;
-      });
-      setReplyEdits(map);
+      const res = await triggerInsightsCollect();
+      await queryClient.invalidateQueries({ queryKey: ["analytics-posts"] });
+      await queryClient.invalidateQueries({ queryKey: ["analytics-elements"] });
+      await queryClient.invalidateQueries({ queryKey: ["overview"] });
+      toast.success(`已完成互动指标回收（更新 ${res.collected_count ?? 0} 条记录）`);
     } catch (err) {
-      setMsg(`读取评论失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`指标回收失败：${errorMessage(err)}`);
+    } finally {
+      setBusyKey(null);
     }
   };
 
-  const handleSyncComments = async () => {
-    if (!activePost) return;
-    setLoading(true);
-    try {
-      const res = await syncPostComments(activePost.publish_task_id);
-      setComments(res.comments);
-      setMsg(`同步完成：新增 ${res.synced_count} 条评论（含质疑 ${res.skepticism_detected} 条）`);
-    } catch (err) {
-      setMsg(`同步评论失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleDraftReply = async (commentId: string) => {
-    setLoading(true);
-    try {
-      const updated = await draftCommentReply(commentId);
-      setComments((prev) => prev.map((c) => (c.id === commentId ? updated : c)));
-      if (updated.reply_draft) {
-        setReplyEdits((prev) => ({ ...prev, [commentId]: updated.reply_draft || "" }));
-      }
-      setMsg("已生成人设回复草稿并完成 QC 检测");
-    } catch (err) {
-      setMsg(`生成回复草稿失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleApproveReply = async (commentId: string) => {
-    const text = (replyEdits[commentId] || "").trim();
-    if (!text) {
-      setMsg("请先生成或填写回复内容");
+  const handleDeletePostConfirm = async () => {
+    if (!confirmDeletePost) return;
+    if (deleteReason.trim().length < 2) {
+      toast.error("请至少填写 2 个字的删帖原因");
       return;
     }
-    setLoading(true);
+    setBusyKey("delete-post");
     try {
-      const updated = await approveCommentReply(commentId, { reply_text: text, approved_by: "operator" });
-      setComments((prev) => prev.map((c) => (c.id === commentId ? updated : c)));
-      setMsg("回复已批准发出，并同步写入账号帖子记忆（MEM）");
-      await loadAll();
-    } catch (err) {
-      setMsg(`批准发送失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleDeletePost = async () => {
-    if (!activePost) return;
-    if (!deleteReason.trim() || !deleteConfirm) {
-      setMsg("ENGAGE-5 要求填写删帖原因并勾选二次确认");
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await deletePublishedPost(activePost.publish_task_id, {
+      await deletePublishedPost(confirmDeletePost.publish_task_id, {
         reason: deleteReason.trim(),
         confirm: true,
       });
-      setMsg(`帖子已删除（状态: ${res.status}），对应记忆已标为「已删除」且仍参与矛盾检测`);
+      setConfirmDeletePost(null);
       setActivePost(null);
-      await loadAll();
+      setDeleteReason("");
+      await queryClient.invalidateQueries({ queryKey: ["analytics-posts"] });
+      await queryClient.invalidateQueries({ queryKey: ["analytics-memories"] });
+      toast.success("已删除该帖子，并标记历史记忆避免重复发布");
     } catch (err) {
-      setMsg(`删帖失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`删帖失败：${errorMessage(err)}`);
     } finally {
-      setLoading(false);
+      setBusyKey(null);
     }
   };
 
   const handleRecordFollowers = async () => {
-    if (!selectedAccountId) return;
-    setLoading(true);
+    if (!activeAccountIdForWrite) {
+      toast.error("请先选择一个账号");
+      return;
+    }
+    setBusyKey("record-followers");
     try {
-      const count = followerCountInput.trim() ? Number(followerCountInput.trim()) : undefined;
-      const res = await recordDailyFollowers({
-        account_id: selectedAccountId,
-        followers_count: Number.isFinite(count) ? count : undefined,
+      const parsed = followerCountInput.trim() ? Number(followerCountInput.trim()) : undefined;
+      if (parsed !== undefined && (!Number.isFinite(parsed) || parsed < 0)) {
+        toast.error("粉丝数必须为非负整数");
+        return;
+      }
+      await recordDailyFollowers({
+        account_id: activeAccountIdForWrite,
+        followers_count: parsed,
       });
-      setMsg(`已记录 ${res.snapshot_date} 粉丝数：${res.followers_count}`);
       setFollowerCountInput("");
-      await loadAll();
+      await queryClient.invalidateQueries({ queryKey: ["analytics-followers"] });
+      await queryClient.invalidateQueries({ queryKey: ["overview"] });
+      toast.success("已记录今日粉丝快照");
     } catch (err) {
-      setMsg(`记录粉丝数失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`记录粉丝快照失败：${errorMessage(err)}`);
     } finally {
-      setLoading(false);
+      setBusyKey(null);
     }
   };
 
   const handleImportHistory = async () => {
-    if (!selectedAccountId) return;
-    setLoading(true);
+    if (!activeAccountIdForWrite) {
+      toast.error("请先选择账号");
+      return;
+    }
+    setBusyKey("import-mem");
     try {
-      const res = await importAccountHistory(selectedAccountId);
-      setMsg(`历史帖子导入完成：新增 ${res.imported_count} 条记忆`);
-      await loadAll();
+      const res = await importAccountHistory(activeAccountIdForWrite);
+      await queryClient.invalidateQueries({ queryKey: ["analytics-memories"] });
+      toast.success(`已导入 ${res.imported_count} 条历史帖子记忆`);
     } catch (err) {
-      setMsg(`导入历史失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`导入历史失败：${errorMessage(err)}`);
     } finally {
-      setLoading(false);
+      setBusyKey(null);
     }
   };
 
   const handleCreateMemory = async () => {
-    if (!selectedAccountId || !newMemoryBody.trim()) return;
-    setLoading(true);
+    if (!activeAccountIdForWrite || !newMemoryBody.trim()) {
+      toast.error("请填写记忆内容");
+      return;
+    }
+    setBusyKey("add-mem");
     try {
-      await createMemory({ account_id: selectedAccountId, body: newMemoryBody.trim() });
+      await createMemory({
+        account_id: activeAccountIdForWrite,
+        body: newMemoryBody.trim(),
+        storyline_tag: newMemoryTag.trim() || undefined,
+      });
       setNewMemoryBody("");
-      setMsg("已新增帖子记忆并自动提取事实");
-      await loadAll();
+      setNewMemoryTag("");
+      await queryClient.invalidateQueries({ queryKey: ["analytics-memories"] });
+      toast.success("已新增账号记忆并提取关键事实");
     } catch (err) {
-      setMsg(`新增记忆失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`新增记忆失败：${errorMessage(err)}`);
     } finally {
-      setLoading(false);
+      setBusyKey(null);
     }
   };
 
   const handleCheckContradiction = async () => {
-    if (!selectedAccountId || !contradictionDraft.trim()) return;
-    setLoading(true);
-    try {
-      const res = await checkMemoryContradictions(selectedAccountId, contradictionDraft.trim());
-      setContradictionRes(res);
-    } catch (err) {
-      setMsg(`矛盾检测失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleCollectInsights = async () => {
-    setLoading(true);
-    try {
-      const res = await triggerInsightsCollect();
-      setMsg(`Insights 回收完成：新增 ${res.collected_count ?? 0} 条 D1/D3/D7 快照`);
-      await loadAll();
-    } catch (err) {
-      setMsg(`回收失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleWriteback = async () => {
-    const postIds = wbPostIds
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (postIds.length === 0 || !wbConstraint.trim()) {
-      setMsg("请填写依据帖子 ID（逗号分隔）以及要写回的新约束内容");
+    if (!activeAccountIdForWrite || !contradictionDraft.trim()) {
+      toast.error("请输入待检测的草稿正文");
       return;
     }
-    setLoading(true);
+    setBusyKey("check-mem");
     try {
-      const res = await submitReviewConclusion(wbCaseId, {
+      const res = await checkMemoryContradictions(activeAccountIdForWrite, contradictionDraft.trim());
+      setContradictionRes(res);
+      if (res.has_contradiction) {
+        toast.warning(`检测到 ${res.conflicts.length} 处与历史记忆冲突的事实`);
+      } else {
+        toast.success("未发现与历史人设/记忆冲突");
+      }
+    } catch (err) {
+      toast.error(`检测失败：${errorMessage(err)}`);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleConfirmDeleteMemory = async () => {
+    if (!confirmDeleteMem) return;
+    setBusyKey("del-mem");
+    try {
+      await deleteMemory(confirmDeleteMem.id);
+      setConfirmDeleteMem(null);
+      await queryClient.invalidateQueries({ queryKey: ["analytics-memories"] });
+      toast.success("已将该记忆标为已删帖（仍参与人设矛盾检测）");
+    } catch (err) {
+      toast.error(`操作失败：${errorMessage(err)}`);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleWritebackConclusion = async () => {
+    if (!wbCaseId.trim() || !wbConstraint.trim()) {
+      toast.error("请填写目标案例编号和新增约束条文");
+      return;
+    }
+    setBusyKey("writeback");
+    try {
+      const postIds = wbPostIds
+        .split(/[,，\s]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      await submitReviewConclusion(wbCaseId.trim(), {
         evidence_post_ids: postIds,
         new_constraints: [wbConstraint.trim()],
-        summary_note: "来自元素看板的双周复盘写回",
+        summary_note: wbSummary.trim() || undefined,
       });
-      setMsg(`已将复盘结论写回案例 ${res.case_id}（审计 ID: ${res.audit_id.slice(0, 8)}）`);
       setWbConstraint("");
-      await loadAll();
+      setWbSummary("");
+      await queryClient.invalidateQueries({ queryKey: ["analytics-elements"] });
+      toast.success(`已将复盘结论写回案例 ${wbCaseId.trim()} 的约束清单`);
     } catch (err) {
-      setMsg(`写回失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`写回失败：${errorMessage(err)}`);
     } finally {
-      setLoading(false);
+      setBusyKey(null);
     }
   };
 
   return (
-    <main className="space-y-6 p-6">
-      <section className="rounded-lg border border-border bg-white p-5 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-lg font-bold text-foreground">
-              {inboxMode ? "互动收件箱" : "数据与复盘"}
-            </h1>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {inboxMode
-                ? "集中同步已发布帖子的新增评论、自动标出质疑评论并审核发送回复"
-                : "查看帖子浏览量与中位数表现、每日涨粉趋势、账号历史记忆与元素复盘"}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={selectedAccountId}
-              onChange={(e) => setSelectedAccountId(e.target.value)}
-              aria-label="筛选账号"
-              className="rounded-md border border-border bg-white px-2.5 py-1.5 text-xs"
-            >
-              <option value="">全部账号</option>
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.handle.startsWith("@") ? a.handle : `@${a.handle}`} ({a.display_name})
-                </option>
-              ))}
-            </select>
-            <button
-              onClick={() => void handleCollectInsights()}
-              disabled={loading}
-              className="rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary/90 disabled:opacity-50"
-            >
-              回收帖子数据快照
-            </button>
-            <button
-              onClick={() => void loadAll()}
-              disabled={loading}
-              className="rounded-md border border-border bg-white px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
-            >
-              刷新
-            </button>
-          </div>
+    <main className="mx-auto max-w-[1440px] space-y-5 p-4 sm:p-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-white p-5 shadow-sm">
+        <div>
+          <h1 className="flex items-center gap-2 text-xl font-bold text-foreground">
+            <BarChart3 className="h-5 w-5 text-primary" aria-hidden="true" />
+            数据与复盘
+          </h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            按浏览与相对中位数复盘已发帖子、追踪粉丝增长曲线、管理账号长期记忆并沉淀参考元素结论
+          </p>
         </div>
-        {!inboxMode && (
-          <div className="mt-3 flex flex-wrap gap-2">
-            {(
-              [
-                ["posts", "帖子表现与互动"],
-                ["followers", "粉丝增长"],
-                ["memory", "账号历史记忆"],
-                ["elements", "元素复盘看板"],
-              ] as [TabKey, string][]
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                onClick={() => setTab(k)}
-                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                  tab === k ? "bg-slate-900 text-white" : "bg-muted text-slate-700 hover:bg-slate-200"
-                }`}
-              >
-                {label}
-              </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="筛选账号"
+            value={selectedAccountId}
+            onChange={(e) => setSelectedAccountId(e.target.value)}
+            className="h-9 rounded-md border border-border bg-white px-3 text-xs text-foreground"
+          >
+            <option value="">全部账号</option>
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id}>
+                {fmtHandle(a.handle)} ({a.display_name})
+              </option>
             ))}
-          </div>
-        )}
-        {msg && (
-          <div className="mt-3 rounded-md bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary">{msg}</div>
-        )}
-      </section>
+          </select>
 
-      <div className="space-y-6">
-        {/* TAB 1: PG-10 Published Posts + ENGAGE */}
-        {tab === "posts" && (
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-            <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-7">
-              <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-                <span className="text-xs font-bold text-slate-800">
-                  已发布帖子列表（共 {postsData?.total_posts ?? 0} 条）
-                </span>
-                <div className="flex items-center gap-1.5 text-xs">
-                  <span className="text-slate-500">排序：</span>
-                  {(["views", "engagement", "published_at"] as const).map((s) => (
-                    <button
-                      key={s}
-                      onClick={() => setSortBy(s)}
-                      className={`rounded px-2 py-1 text-[11px] font-medium ${
-                        sortBy === s ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-600"
-                      }`}
-                    >
-                      {s === "views" ? "浏览量" : s === "engagement" ? "互动量" : "发布时间"}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                    <tr>
-                      <th className="px-3 py-2">账号 / 正文</th>
-                      <th className="px-3 py-2 text-right">浏览量</th>
-                      <th className="px-3 py-2 text-right">相对中位数</th>
-                      <th className="px-3 py-2 text-right">互动量</th>
-                      <th className="px-3 py-2 text-right">互动率</th>
-                      <th className="px-3 py-2">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {(postsData?.items ?? []).map((p) => (
-                      <tr
-                        key={p.publish_task_id}
-                        className={`hover:bg-slate-50 ${
-                          activePost?.publish_task_id === p.publish_task_id ? "bg-indigo-50/50" : ""
-                        }`}
-                      >
-                        <td className="max-w-[260px] px-3 py-2.5">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-semibold text-slate-800">@{p.account_handle}</span>
-                            {p.is_deleted && (
-                              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                                已删帖
-                              </span>
-                            )}
-                            {p.pending_comments_count > 0 && (
-                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                                待复评论 {p.pending_comments_count}
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-600">{p.body}</p>
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono font-bold text-indigo-700">
-                          {p.views !== null ? p.views.toLocaleString() : "—"}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono">
-                          {p.sample_insufficient ? (
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
-                              样本不足({p.sample_count})
-                            </span>
-                          ) : (
-                            <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[11px] font-bold text-indigo-800">
-                              {p.views_median_ratio}x
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono">{p.engagement}</td>
-                        <td className="px-3 py-2.5 text-right font-mono">
-                          {p.engagement_rate !== null ? `${(p.engagement_rate * 100).toFixed(1)}%` : "—"}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <button
-                            onClick={() => void openPostDetail(p)}
-                            className="rounded bg-slate-900 px-2 py-1 text-[11px] font-medium text-white hover:bg-slate-700"
-                          >
-                            详情/评论
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void handleCollectInsights()}
+            disabled={busyKey === "collect"}
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${busyKey === "collect" ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+            {busyKey === "collect" ? "回收中…" : "拉取最新指标"}
+          </Button>
+        </div>
+      </div>
 
-            {/* Right Detail Drawer: Snapshots + Comments + Delete Post */}
-            <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-5">
-              {!activePost ? (
-                <p className="text-xs text-slate-400">请在左侧点击任一已发布帖子的「详情/评论」查看 D1/D3/D7 数据、管理评论或删帖。</p>
-              ) : (
-                <>
-                  <div className="border-b border-slate-100 pb-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-900">@{activePost.account_handle} 帖子详情</span>
-                      <span className="font-mono text-[11px] text-slate-400">{activePost.threads_post_id}</span>
-                    </div>
-                    <p className="mt-2 whitespace-pre-wrap rounded bg-slate-50 p-2.5 text-xs text-slate-700">
-                      {activePost.body}
-                    </p>
-                  </div>
+      {/* Sub-navigation Tabs */}
+      <div
+        role="tablist"
+        aria-label="数据复盘维度"
+        className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-white p-2 shadow-sm"
+      >
+        {(
+          [
+            { key: "posts", label: "帖子表现", icon: TrendingUp },
+            { key: "followers", label: "粉丝增长", icon: Users },
+            { key: "memory", label: "账号记忆与一致性", icon: Brain },
+            { key: "elements", label: "参考元素复盘", icon: BookMarked },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setTab(item.key)}
+              className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-sm font-medium transition ${
+                active
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
+              }`}
+            >
+              <Icon className="h-4 w-4" aria-hidden="true" />
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
 
-                  {/* Snapshots */}
-                  <div>
-                    <h3 className="mb-2 text-xs font-bold text-slate-800">多时点采集数据 (D1 / D3 / D7)</h3>
-                    {activePost.snapshots.length === 0 ? (
-                      <p className="text-xs text-slate-400">暂无快照，请点击右上角「回收 D1/D3/D7 Insights」。</p>
-                    ) : (
-                      <div className="grid grid-cols-3 gap-2 text-xs">
-                        {activePost.snapshots.map((s) => (
-                          <div key={s.post_age_days} className="rounded border border-slate-200 p-2">
-                            <div className="font-mono font-bold text-indigo-700">D{s.post_age_days}</div>
-                            <div className="mt-1 text-[11px] text-slate-600">
-                              Views: <b>{s.views ?? "—"}</b>
-                            </div>
-                            <div className="text-[11px] text-slate-600">
-                              互动: <b>{s.engagement}</b> (赞{s.likes}/评{s.replies})
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* ENGAGE Comments */}
-                  <div className="border-t border-slate-100 pt-3">
-                    <div className="mb-2 flex items-center justify-between">
-                      <h3 className="text-xs font-bold text-slate-800">评论与人工批准回复 (ENGAGE-1 ~ 4)</h3>
-                      <button
-                        onClick={() => void handleSyncComments()}
-                        disabled={loading}
-                        className="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
-                      >
-                        拉取新评论
-                      </button>
-                    </div>
-                    <div className="space-y-2.5">
-                      {comments.length === 0 && <p className="text-xs text-slate-400">暂无评论，点击「拉取新评论」同步。</p>}
-                      {comments.map((c) => (
-                        <div key={c.id} className="rounded-lg border border-slate-200 p-3 text-xs">
-                          <div className="flex items-center justify-between">
-                            <span className="font-semibold text-slate-800">@{c.author_username}</span>
-                            <div className="flex gap-1">
-                              {c.is_skepticism && (
-                                <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                                  ⚠ 观众质疑
-                                </span>
-                              )}
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
-                                {c.status}
-                              </span>
-                            </div>
-                          </div>
-                          <p className="mt-1 text-slate-700">{c.comment_text}</p>
-                          {c.status !== "REPLIED" ? (
-                            <div className="mt-2 space-y-1.5">
-                              <textarea
-                                rows={2}
-                                value={replyEdits[c.id] ?? c.reply_draft ?? ""}
-                                onChange={(e) => setReplyEdits((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                                placeholder="点击下方生成人设回复草稿，或直接编辑..."
-                                className="w-full rounded border border-slate-300 p-1.5 text-xs"
-                              />
-                              <div className="flex gap-2">
-                                <button
-                                  onClick={() => void handleDraftReply(c.id)}
-                                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium hover:bg-slate-50"
-                                >
-                                  生成人设草稿 + QC
-                                </button>
-                                <button
-                                  onClick={() => void handleApproveReply(c.id)}
-                                  className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
-                                >
-                                  批准并发送回复
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="mt-2 rounded bg-emerald-50 p-2 text-[11px] text-emerald-800">
-                              ✓ 已由 {c.approved_by} 批准发出：{c.reply_draft}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* ENGAGE-5 Delete Post */}
-                  {!activePost.is_deleted && (
-                    <div className="border-t border-rose-100 pt-3">
-                      <h3 className="mb-2 text-xs font-bold text-rose-700">危险操作：删除已发布帖子 (ENGAGE-5)</h3>
-                      <input
-                        value={deleteReason}
-                        onChange={(e) => setDeleteReason(e.target.value)}
-                        placeholder="请输入删帖原因（必填，将留档审计）"
-                        className="mb-2 w-full rounded border border-rose-200 px-2.5 py-1.5 text-xs"
-                      />
-                      <label className="mb-2 flex items-center gap-2 text-xs text-slate-700">
-                        <input
-                          type="checkbox"
-                          checked={deleteConfirm}
-                          onChange={(e) => setDeleteConfirm(e.target.checked)}
-                        />
-                        我确认删除该帖子（记忆将标为「已删除」且不再重发）
-                      </label>
-                      <button
-                        onClick={() => void handleDeletePost()}
-                        disabled={loading}
-                        className="rounded bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-                      >
-                        确认删帖
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-            </section>
-          </div>
-        )}
-
-        {/* TAB 2: DATA-1 Daily Followers */}
-        {tab === "followers" && (
-          <div className="space-y-4">
-            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="mb-3 text-sm font-bold text-slate-900">记录今日粉丝数快照 (DATA-1)</h2>
-              <div className="flex flex-wrap gap-3">
+      {/* TAB 1: Posts Performance (TanStack Table) */}
+      {tab === "posts" && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-white p-4 shadow-sm">
+            <div className="flex flex-wrap items-center gap-2.5 flex-1">
+              <div className="relative min-w-[220px] flex-1 max-w-sm">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
                 <input
-                  type="number"
-                  value={followerCountInput}
-                  onChange={(e) => setFollowerCountInput(e.target.value)}
-                  placeholder="当前粉丝数（留空则自动拉取 / 模拟）"
-                  className="w-64 rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  type="text"
+                  value={postSearch}
+                  onChange={(e) => setPostSearch(e.target.value)}
+                  placeholder="搜索已发帖正文或账号…"
+                  aria-label="搜索已发帖"
+                  className="h-9 w-full rounded-md border border-border bg-white pl-9 pr-3 text-sm focus:border-primary focus:outline-none"
                 />
-                <button
-                  onClick={() => void handleRecordFollowers()}
-                  disabled={loading || !selectedAccountId}
-                  className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  记录今日快照
-                </button>
               </div>
-            </section>
+              <select
+                aria-label="按帖子类型筛选"
+                value={postTypeFilter}
+                onChange={(e) => setPostTypeFilter(e.target.value)}
+                className="h-9 rounded-md border border-border bg-white px-3 text-xs"
+              >
+                <option value="">全部类型</option>
+                <option value="日常贴">日常贴</option>
+                <option value="PR贴">PR 贴</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-3 text-xs text-muted-foreground">
+              <span>共 {filteredPosts.length} 篇已发布帖子（点击列头可排序）</span>
+              <Button variant="ghost" size="sm" onClick={() => void refetchPosts()} disabled={postsFetching}>
+                刷新
+              </Button>
+            </div>
+          </div>
 
-            <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                  <tr>
-                    <th className="px-4 py-2.5">日期</th>
-                    <th className="px-4 py-2.5">账号 ID</th>
-                    <th className="px-4 py-2.5 text-right">粉丝总数</th>
-                    <th className="px-4 py-2.5 text-right">较上次增量</th>
-                  </tr>
+          <div className="overflow-hidden rounded-lg border border-border bg-white shadow-sm">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-border bg-muted/70 text-xs text-muted-foreground">
+                  {table.getHeaderGroups().map((hg) => (
+                    <tr key={hg.id}>
+                      {hg.headers.map((header) => {
+                        const canSort = header.column.getCanSort();
+                        return (
+                          <th key={header.id} className="px-4 py-3 font-semibold">
+                            {header.isPlaceholder ? null : canSort ? (
+                              <button
+                                type="button"
+                                onClick={header.column.getToggleSortingHandler()}
+                                className="inline-flex items-center gap-1 hover:text-foreground"
+                              >
+                                {flexRender(header.column.columnDef.header, header.getContext())}
+                                <ArrowUpDown className="h-3.5 w-3.5 opacity-60" aria-hidden="true" />
+                              </button>
+                            ) : (
+                              flexRender(header.column.columnDef.header, header.getContext())
+                            )}
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  ))}
                 </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {followers.map((f) => (
-                    <tr key={f.id}>
-                      <td className="px-4 py-2 font-mono">{f.snapshot_date}</td>
-                      <td className="px-4 py-2 font-mono text-slate-500">{f.account_id}</td>
-                      <td className="px-4 py-2 text-right font-mono font-bold">{f.followers_count}</td>
-                      <td className="px-4 py-2 text-right font-mono">
-                        {f.delta_followers === null
-                          ? "—"
-                          : f.delta_followers >= 0
-                          ? `+${f.delta_followers}`
-                          : f.delta_followers}
+                <tbody className="divide-y divide-border/80">
+                  {postsLoading ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-10 text-center text-sm text-muted-foreground">
+                        正在加载帖子表现数据…
                       </td>
                     </tr>
-                  ))}
+                  ) : table.getRowModel().rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-10 text-center text-sm text-muted-foreground">
+                        暂无已发布帖子数据。
+                      </td>
+                    </tr>
+                  ) : (
+                    table.getRowModel().rows.map((row) => (
+                      <tr key={row.id} className="hover:bg-muted/30">
+                        {row.getVisibleCells().map((cell) => (
+                          <td key={cell.id} className="px-4 py-3 align-top">
+                            {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                          </td>
+                        ))}
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
-            </section>
+            </div>
           </div>
-        )}
+        </section>
+      )}
 
-        {/* TAB 3: MEM Post Memory & Contradiction Detection */}
-        {tab === "memory" && (
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-            <section className="space-y-4 lg:col-span-5">
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className="text-sm font-bold text-slate-900">历史帖子导入 & 手动维护 (MEM-1 / MEM-5)</h2>
-                  <button
-                    onClick={() => void handleImportHistory()}
-                    disabled={loading || !selectedAccountId}
-                    className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-                  >
-                    导入历史帖子
-                  </button>
+      {/* TAB 2: Followers Growth (Recharts) */}
+      {tab === "followers" && (
+        <section className="space-y-5">
+          <div className="flex flex-wrap items-end justify-between gap-4 rounded-lg border border-border bg-white p-5 shadow-sm">
+            <div>
+              <h2 className="text-base font-bold text-foreground">记录每日粉丝快照</h2>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                留空则自动通过接口拉取（演练模式使用模拟值），也可手动录入当前粉丝总数
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="number"
+                min={0}
+                value={followerCountInput}
+                onChange={(e) => setFollowerCountInput(e.target.value)}
+                placeholder="手动粉丝数（选填）"
+                aria-label="粉丝数"
+                className="h-9 w-44 rounded-md border border-border px-3 text-sm"
+              />
+              <Button
+                size="sm"
+                onClick={() => void handleRecordFollowers()}
+                disabled={busyKey === "record-followers"}
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                {busyKey === "record-followers" ? "记录中…" : "记录今日快照"}
+              </Button>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-border bg-white p-5 shadow-sm">
+            <h2 className="mb-4 text-base font-bold text-foreground">粉丝总量与每日增量曲线</h2>
+            <div className="h-[300px] w-full">
+              {followersLoading ? (
+                <div className="h-full w-full animate-pulse rounded bg-muted/40" />
+              ) : followerChartData.length === 0 ? (
+                <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+                  暂无粉丝快照记录，请先点击上方「记录今日快照」。
                 </div>
-                <textarea
-                  rows={3}
-                  value={newMemoryBody}
-                  onChange={(e) => setNewMemoryBody(e.target.value)}
-                  placeholder="手动补录一条该账号说过的话/发过的帖，系统将自动提取关系状态、办公方式、城市等事实..."
-                  className="w-full rounded-lg border border-slate-300 p-2.5 text-xs"
-                />
-                <button
-                  onClick={() => void handleCreateMemory()}
-                  disabled={loading || !selectedAccountId}
-                  className="mt-2 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  写入帖子记忆
-                </button>
-              </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={followerChartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="followersGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#4f46e5" stopOpacity={0.25} />
+                        <stop offset="95%" stopColor="#4f46e5" stopOpacity={0.02} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                    <XAxis dataKey="date" tick={{ fontSize: 12, fill: "#64748b" }} tickLine={false} />
+                    <YAxis yAxisId="left" tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                    <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                    <Tooltip content={<ChartTooltip />} />
+                    <Legend wrapperStyle={{ fontSize: "12px" }} />
+                    <Area
+                      yAxisId="left"
+                      type="monotone"
+                      dataKey="followers"
+                      name="总粉丝数"
+                      stroke="#4f46e5"
+                      strokeWidth={2}
+                      fill="url(#followersGrad)"
+                    />
+                    <Bar
+                      yAxisId="right"
+                      dataKey="delta"
+                      name="当日净增"
+                      fill="#10b981"
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={22}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              )}
+            </div>
+          </div>
 
-              <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-                <h2 className="mb-2 text-sm font-bold text-slate-900">在线矛盾检测测试 (MEM-4)</h2>
-                <textarea
-                  rows={3}
-                  value={contradictionDraft}
-                  onChange={(e) => setContradictionDraft(e.target.value)}
-                  placeholder="输入拟发布的草稿，测试是否与该账号历史记忆（含已删帖）冲突..."
-                  className="w-full rounded-lg border border-slate-300 p-2.5 text-xs"
-                />
-                <button
-                  onClick={() => void handleCheckContradiction()}
-                  disabled={loading || !selectedAccountId}
-                  className="mt-2 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+          <div className="overflow-hidden rounded-lg border border-border bg-white shadow-sm">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-border bg-muted/70 text-xs text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">日期</th>
+                  <th className="px-4 py-3 text-right font-semibold">粉丝总数</th>
+                  <th className="px-4 py-3 text-right font-semibold">较上次增量</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/80">
+                {followers.map((f) => (
+                  <tr key={f.id}>
+                    <td className="px-4 py-2.5 font-mono text-xs">{f.snapshot_date}</td>
+                    <td className="px-4 py-2.5 text-right font-mono font-semibold">
+                      {f.followers_count.toLocaleString()}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono text-xs">
+                      {f.delta_followers === null ? (
+                        <span className="text-muted-foreground">基线</span>
+                      ) : (
+                        <span className={f.delta_followers >= 0 ? "text-emerald-700" : "text-rose-600"}>
+                          {f.delta_followers >= 0 ? `+${f.delta_followers}` : f.delta_followers}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* TAB 3: Account Memory & Contradiction Detection */}
+      {tab === "memory" && (
+        <section className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="space-y-4 lg:col-span-5">
+            {/* Add / Import Memory */}
+            <div className="rounded-lg border border-border bg-white p-5 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-foreground">新增账号记忆</h2>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleImportHistory()}
+                  disabled={busyKey === "import-mem"}
                 >
-                  执行矛盾检测
-                </button>
-                {contradictionRes && (
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  导入历史帖子
+                </Button>
+              </div>
+              <input
+                type="text"
+                value={newMemoryTag}
+                onChange={(e) => setNewMemoryTag(e.target.value)}
+                placeholder="故事线标签（选填，如：搬家/新工作）"
+                className="h-9 w-full rounded-md border border-border px-3 text-sm"
+              />
+              <textarea
+                rows={3}
+                value={newMemoryBody}
+                onChange={(e) => setNewMemoryBody(e.target.value)}
+                placeholder="输入该账号曾发布过的关键生活事实（系统会自动提取人物、地点、时间等要素）…"
+                className="w-full rounded-md border border-border p-3 text-sm"
+              />
+              <Button
+                size="sm"
+                onClick={() => void handleCreateMemory()}
+                disabled={busyKey === "add-mem" || !newMemoryBody.trim()}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                保存记忆
+              </Button>
+            </div>
+
+            {/* Contradiction Tester */}
+            <div className="rounded-lg border border-border bg-white p-5 shadow-sm space-y-3">
+              <h2 className="text-base font-bold text-foreground">草稿人设一致性检测</h2>
+              <p className="text-xs text-muted-foreground">
+                输入拟发正文，核对是否与该账号过往发帖（含已删帖）的人设事实矛盾
+              </p>
+              <textarea
+                rows={3}
+                value={contradictionDraft}
+                onChange={(e) => setContradictionDraft(e.target.value)}
+                placeholder="粘贴待检查的草稿正文…"
+                className="w-full rounded-md border border-border p-3 text-sm"
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void handleCheckContradiction()}
+                disabled={busyKey === "check-mem" || !contradictionDraft.trim()}
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                检测矛盾
+              </Button>
+
+              {contradictionRes && (
+                <div
+                  className={`rounded-md border p-3 text-xs ${
+                    contradictionRes.has_contradiction
+                      ? "border-rose-200 bg-rose-50 text-rose-900"
+                      : "border-emerald-200 bg-emerald-50 text-emerald-900"
+                  }`}
+                >
+                  {contradictionRes.has_contradiction ? (
+                    <div className="space-y-1.5">
+                      <p className="font-semibold">发现 {contradictionRes.conflicts.length} 处冲突：</p>
+                      {contradictionRes.conflicts.map((c, idx) => (
+                        <p key={idx}>
+                          • 【{c.conflict_field}】历史为「{c.previous_fact}」，草稿为「{c.draft_fact}」
+                        </p>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="font-semibold">检查通过：与历史记忆一致，未发现事实矛盾。</p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-border bg-white p-5 shadow-sm lg:col-span-7">
+            <h2 className="mb-3 text-base font-bold text-foreground">
+              历史记忆条目（{memories.length}）
+            </h2>
+            {memoriesLoading ? (
+              <p className="text-sm text-muted-foreground">正在加载记忆条目…</p>
+            ) : memories.length === 0 ? (
+              <p className="text-sm text-muted-foreground">暂无记忆条目，可从左侧导入历史帖子或手动补充。</p>
+            ) : (
+              <div className="max-h-[600px] space-y-3 overflow-y-auto pr-1">
+                {memories.map((m) => (
                   <div
-                    className={`mt-3 rounded-lg p-3 text-xs ${
-                      contradictionRes.has_contradiction
-                        ? "border border-rose-200 bg-rose-50 text-rose-900"
-                        : "border border-emerald-200 bg-emerald-50 text-emerald-900"
+                    key={m.id}
+                    className={`rounded-md border p-3.5 ${
+                      m.is_deleted ? "border-rose-200 bg-rose-50/40" : "border-border bg-slate-50/50"
                     }`}
                   >
-                    <p className="font-bold">
-                      {contradictionRes.has_contradiction
-                        ? `⚠ 发现 ${contradictionRes.conflicts.length} 处人设记忆矛盾`
-                        : "✓ 与历史记忆无矛盾"}
-                    </p>
-                    {contradictionRes.conflicts.map((c, idx) => (
-                      <div key={idx} className="mt-1.5 rounded bg-white/80 p-2 text-[11px]">
-                        <b>{c.conflict_field}</b>：历史曾说 <code>{c.previous_fact}</code> vs 本稿{" "}
-                        <code>{c.draft_fact}</code> {c.is_deleted_post && "[来自已删帖]"}
-                        <div className="mt-0.5 text-slate-500">原帖片段：{c.source_excerpt}</div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Badge tone="muted">{m.source_type}</Badge>
+                        {m.storyline_tag && <Badge tone="info">{m.storyline_tag}</Badge>}
+                        {m.is_deleted && <Badge tone="danger">已删帖（仍参与检测）</Badge>}
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </section>
-
-            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-7">
-              <h2 className="mb-3 text-sm font-bold text-slate-900">帖子记忆列表（共 {memories.length} 条）</h2>
-              <div className="space-y-2.5">
-                {memories.map((m) => (
-                  <div key={m.id} className="rounded-lg border border-slate-200 p-3 text-xs">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5">
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px]">{m.source_type}</span>
-                        {m.is_deleted && (
-                          <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                            已删除（仍参与矛盾检测）
-                          </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {fmtDateTime(m.created_at)}
+                        </span>
+                        {!m.is_deleted && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteMem(m)}
+                            className="text-xs text-rose-600 hover:underline"
+                          >
+                            标记删除
+                          </button>
                         )}
                       </div>
-                      {!m.is_deleted && (
-                        <button
-                          onClick={async () => {
-                            await deleteMemory(m.id);
-                            await loadAll();
-                          }}
-                          className="text-[11px] text-rose-600 hover:underline"
-                        >
-                          标为已删除
-                        </button>
-                      )}
                     </div>
-                    <p className="mt-1.5 text-slate-800">{m.body}</p>
+                    <p className="mt-2 whitespace-pre-wrap text-sm text-foreground">{m.body}</p>
                     {Object.keys(m.extracted_facts || {}).length > 0 && (
-                      <div className="mt-1.5 font-mono text-[11px] text-indigo-700">
-                        提取事实：{JSON.stringify(m.extracted_facts)}
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {Object.entries(m.extracted_facts).map(([k, v]) => (
+                          <span
+                            key={k}
+                            className="rounded bg-white px-2 py-0.5 text-xs text-muted-foreground border border-border"
+                          >
+                            {k}: {typeof v === "string" ? v : JSON.stringify(v)}
+                          </span>
+                        ))}
                       </div>
                     )}
                   </div>
                 ))}
               </div>
-            </section>
-          </div>
-        )}
-
-        {/* TAB 4: FB-1 ~ FB-4 Element Analytics Board */}
-        {tab === "elements" && (
-          <div className="space-y-6">
-            {board && (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                  <p className="text-xs text-slate-500">案例库拆解元素总数</p>
-                  <p className="mt-1 text-2xl font-bold text-slate-900">{board.total_elements}</p>
-                </div>
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                  <p className="text-xs text-slate-500">已发布帖子总数</p>
-                  <p className="mt-1 text-2xl font-bold text-slate-900">{board.total_published_posts}</p>
-                </div>
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                  <p className="text-xs text-slate-500">观众质疑标记帖数 (FB-3)</p>
-                  <p className="mt-1 text-2xl font-bold text-rose-600">{board.skepticism_flagged_posts}</p>
-                </div>
-              </div>
             )}
+          </div>
+        </section>
+      )}
 
-            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="mb-3 text-sm font-bold text-slate-800">双周复盘结论写回案例约束 (FB-4)</h2>
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-                <input
-                  value={wbCaseId}
-                  onChange={(e) => setWbCaseId(e.target.value)}
-                  placeholder="案例编号，如 TH-DATING-005"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
-                />
-                <input
-                  value={wbPostIds}
-                  onChange={(e) => setWbPostIds(e.target.value)}
-                  placeholder="依据帖子 ID（逗号分隔）"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-                <input
-                  value={wbConstraint}
-                  onChange={(e) => setWbConstraint(e.target.value)}
-                  placeholder="新增约束内容（将自动附带日期与依据帖子）"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-                <button
-                  onClick={() => void handleWriteback()}
-                  disabled={loading}
-                  className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  写回案例约束
-                </button>
+      {/* TAB 4: Element Review & Conclusion Writeback */}
+      {tab === "elements" && (
+        <section className="space-y-5">
+          {elementChartData.length > 0 && (
+            <div className="rounded-lg border border-border bg-white p-5 shadow-sm">
+              <h2 className="mb-3 text-base font-bold text-foreground">高频参考元素平均表现对比</h2>
+              <div className="h-[260px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={elementChartData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                    <XAxis dataKey="name" tick={{ fontSize: 11, fill: "#64748b" }} tickLine={false} />
+                    <YAxis yAxisId="left" tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                    <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 12, fill: "#64748b" }} axisLine={false} tickLine={false} />
+                    <Tooltip content={<ChartTooltip />} />
+                    <Legend wrapperStyle={{ fontSize: "12px" }} />
+                    <Bar yAxisId="left" dataKey="avgViews" name="平均浏览量" fill="#4f46e5" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                    <Line yAxisId="right" type="monotone" dataKey="avgEngagement" name="平均互动" stroke="#10b981" strokeWidth={2} />
+                  </ComposedChart>
+                </ResponsiveContainer>
               </div>
-            </section>
+            </div>
+          )}
 
-            <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <div className="overflow-hidden rounded-lg border border-border bg-white shadow-sm lg:col-span-8">
+              <div className="border-b border-border px-4 py-3">
+                <h2 className="text-base font-bold text-foreground">元素级效果明细</h2>
+              </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <table className="w-full text-left text-sm">
+                    <thead className="border-b border-border bg-muted/70 text-xs text-muted-foreground">
                     <tr>
-                      <th className="px-4 py-3 font-semibold">Element ID</th>
-                      <th className="px-4 py-3 font-semibold">角色</th>
-                      <th className="px-4 py-3 font-semibold">所属案例</th>
-                      <th className="px-4 py-3 text-right font-semibold">发布次</th>
-                      <th className="px-4 py-3 text-right font-semibold">打回次</th>
-                      <th className="px-4 py-3 text-right font-semibold">质疑次</th>
-                      <th className="px-4 py-3 text-right font-semibold">Views</th>
-                      <th className="px-4 py-3 text-right font-semibold">Likes</th>
-                      <th className="px-4 py-3 text-right font-semibold">Replies</th>
-                      <th className="px-4 py-3 text-right font-semibold">Element Score</th>
-                      <th className="px-4 py-3 font-semibold">状态提示</th>
+                      <th className="px-4 py-2.5">来源案例 / 角色</th>
+                      <th className="px-4 py-2.5 text-right">引用 / 打回</th>
+                      <th className="px-4 py-2.5 text-right">累计浏览</th>
+                      <th className="px-4 py-2.5 text-right">综合评分</th>
+                      <th className="px-4 py-2.5 text-right">质疑次数</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {(board?.items ?? []).map((item) => (
-                      <tr key={item.element_id} className="hover:bg-slate-50">
-                        <td className="px-4 py-2.5 font-mono font-semibold text-indigo-700">{item.element_id}</td>
-                        <td className="px-4 py-2.5">{item.role}</td>
-                        <td className="px-4 py-2.5 text-slate-600">{item.case_title_zh}</td>
-                        <td className="px-4 py-2.5 text-right">{item.use_count}</td>
-                        <td className="px-4 py-2.5 text-right">{item.reject_count}</td>
-                        <td className="px-4 py-2.5 text-right">{item.skeptic_count}</td>
-                        <td className="px-4 py-2.5 text-right font-mono">{item.total_views}</td>
-                        <td className="px-4 py-2.5 text-right font-mono">{item.total_likes}</td>
-                        <td className="px-4 py-2.5 text-right font-mono">{item.total_replies}</td>
-                        <td className="px-4 py-2.5 text-right font-mono font-bold text-slate-900">
-                          {item.element_score.toFixed(2)}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          {item.skeptic_warning && (
-                            <span className="mr-1 rounded bg-rose-100 px-1.5 py-0.5 text-[11px] font-semibold text-rose-800">
-                              ⚠ 质疑警示
-                            </span>
-                          )}
-                          {item.pending_constraint_suggestions.length > 0 && (
-                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
-                              待确认约束 ({item.pending_constraint_suggestions.length})
-                            </span>
-                          )}
+                  <tbody className="divide-y divide-border/80">
+                    {boardLoading ? (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-8 text-center text-muted-foreground">
+                          加载中…
                         </td>
                       </tr>
-                    ))}
+                    ) : (board?.items ?? []).length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-8 text-center text-muted-foreground">
+                          暂无元素级回流数据。
+                        </td>
+                      </tr>
+                    ) : (
+                      (board?.items ?? []).map((el) => (
+                        <tr key={el.element_id} className="hover:bg-muted/30">
+                          <td className="px-4 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => setWbCaseId(el.case_id)}
+                              className="text-left hover:text-primary"
+                            >
+                              <p className="font-semibold text-foreground">{el.case_id}</p>
+                              <p className="text-xs text-muted-foreground">
+                                {el.case_title_zh || el.role} · {el.role}
+                              </p>
+                            </button>
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono">
+                            {el.use_count}
+                            {el.reject_count > 0 && (
+                              <span className="ml-1 text-xs text-rose-600">/{el.reject_count}拒</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono font-semibold text-primary">
+                            {el.total_views.toLocaleString()}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono">
+                            {el.element_score.toFixed(1)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono">
+                            {el.skeptic_count > 0 ? (
+                              <Badge tone="danger">{el.skeptic_count}</Badge>
+                            ) : (
+                              "0"
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
-            </section>
+            </div>
+
+            <div className="rounded-lg border border-border bg-white p-5 shadow-sm space-y-3 lg:col-span-4">
+              <h2 className="text-base font-bold text-foreground">沉淀复盘结论到案例库</h2>
+              <p className="text-xs text-muted-foreground">
+                将双周复盘中验证有效的经验或避坑条文写回具体案例，后续创作会自动继承
+              </p>
+              <input
+                type="text"
+                value={wbCaseId}
+                onChange={(e) => setWbCaseId(e.target.value)}
+                placeholder="目标案例编号（点击左侧行可自动填入）"
+                className="h-9 w-full rounded-md border border-border px-3 text-sm"
+              />
+              <input
+                type="text"
+                value={wbPostIds}
+                onChange={(e) => setWbPostIds(e.target.value)}
+                placeholder="依据帖子 ID（选填，逗号分隔）"
+                className="h-9 w-full rounded-md border border-border px-3 text-sm"
+              />
+              <textarea
+                rows={3}
+                value={wbConstraint}
+                onChange={(e) => setWbConstraint(e.target.value)}
+                placeholder="新增约束条文，例如：结尾避免使用感叹号反问，容易引发广告感"
+                className="w-full rounded-md border border-border p-3 text-sm"
+              />
+              <input
+                type="text"
+                value={wbSummary}
+                onChange={(e) => setWbSummary(e.target.value)}
+                placeholder="复盘备注（选填）"
+                className="h-9 w-full rounded-md border border-border px-3 text-sm"
+              />
+              <Button
+                size="sm"
+                className="w-full"
+                onClick={() => void handleWritebackConclusion()}
+                disabled={busyKey === "writeback"}
+              >
+                写回案例约束
+              </Button>
+            </div>
           </div>
-        )}
-      </div>
+        </section>
+      )}
+
+      {/* Slide-over Published Post Detail Drawer */}
+      <Dialog.Root
+        open={Boolean(activePost)}
+        onOpenChange={(open) => {
+          if (!open) setActivePost(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-xs" />
+          <Dialog.Content className="fixed right-0 top-0 z-50 flex h-full w-full max-w-xl flex-col border-l border-border bg-white shadow-xl focus:outline-none">
+            <div className="flex items-center justify-between border-b border-border px-5 py-4">
+              <div>
+                <Dialog.Title className="text-base font-bold text-foreground">
+                  已发布帖子详情与走势
+                </Dialog.Title>
+                <Dialog.Description className="text-xs text-muted-foreground">
+                  {activePost ? `${fmtHandle(activePost.account_handle)} · ${fmtDateTime(activePost.published_at)}` : ""}
+                </Dialog.Description>
+              </div>
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  aria-label="关闭详情"
+                  className="rounded-md p-1.5 text-muted-foreground hover:bg-muted"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </Dialog.Close>
+            </div>
+
+            {activePost && (
+              <div className="flex-1 space-y-5 overflow-y-auto p-5">
+                <div className="rounded-md border border-border bg-slate-50 p-4">
+                  <div className="mb-2 flex items-center gap-2">
+                    <Badge tone={activePost.post_type === "PR贴" ? "pr" : "muted"}>
+                      {activePost.post_type === "PR贴" ? "PR 贴" : "日常贴"}
+                    </Badge>
+                    {activePost.genre && (
+                      <span className="text-xs text-muted-foreground">
+                        {GENRE_LABELS[activePost.genre] ?? activePost.genre}
+                      </span>
+                    )}
+                    {activePost.is_deleted && <Badge tone="danger">已删帖</Badge>}
+                  </div>
+                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">
+                    {activePost.body}
+                  </p>
+                </div>
+
+                {/* D1/D3/D7 Snapshot Curve */}
+                <div className="rounded-md border border-border p-4">
+                  <h3 className="mb-2 text-sm font-bold text-foreground">多帖龄回流曲线（D1 / D3 / D7）</h3>
+                  {activePost.snapshots.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">暂无快照记录，可点击页面顶部「拉取最新指标」。</p>
+                  ) : (
+                    <div className="h-44 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart
+                          data={activePost.snapshots.map((s) => ({
+                            age: `D${s.post_age_days}`,
+                            views: s.views ?? 0,
+                            engagement: s.engagement,
+                          }))}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                          <XAxis dataKey="age" tick={{ fontSize: 12 }} />
+                          <YAxis tick={{ fontSize: 12 }} />
+                          <Tooltip content={<ChartTooltip />} />
+                          <Line type="monotone" dataKey="views" name="浏览量" stroke="#4f46e5" strokeWidth={2} />
+                          <Line type="monotone" dataKey="engagement" name="互动量" stroke="#10b981" strokeWidth={2} />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+
+                {/* Jump to Inbox */}
+                <div className="flex items-center justify-between rounded-md border border-border bg-primary/5 p-3.5 text-sm">
+                  <span>
+                    待回复评论：<strong className="font-mono">{activePost.pending_comments_count}</strong> 条
+                    {activePost.skepticism_comments_count > 0 && (
+                      <span className="ml-2 text-rose-600">
+                        （含 {activePost.skepticism_comments_count} 条质疑）
+                      </span>
+                    )}
+                  </span>
+                  <Link
+                    href="/inbox"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                  >
+                    去收件箱处理 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Link>
+                </div>
+
+                {/* Safe Delete Published Post */}
+                {!activePost.is_deleted && (
+                  <div className="space-y-2.5 rounded-md border border-rose-200 bg-rose-50/50 p-4">
+                    <h3 className="flex items-center gap-1.5 text-sm font-bold text-rose-900">
+                      <AlertTriangle className="h-4 w-4 text-rose-600" aria-hidden="true" />
+                      风险操作：删除已发布帖子
+                    </h3>
+                    <p className="text-xs text-rose-800">
+                      删除后将在平台移除原帖，并在账号记忆中标为已删帖以防重复发布。
+                    </p>
+                    <input
+                      type="text"
+                      value={deleteReason}
+                      onChange={(e) => setDeleteReason(e.target.value)}
+                      placeholder="必填：请输入删帖原因（至少 2 个字）"
+                      className="h-9 w-full rounded-md border border-rose-200 bg-white px-3 text-sm"
+                    />
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      disabled={deleteReason.trim().length < 2}
+                      onClick={() => setConfirmDeletePost(activePost)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      删除此帖子
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Confirm Dialogs */}
+      <ConfirmDialog
+        open={Boolean(confirmDeletePost)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeletePost(null);
+        }}
+        title="确认删除这条已发布帖子？"
+        description={`删帖原因：「${deleteReason}」。此操作不可撤销，系统会同步标记对应历史记忆为已删除。`}
+        confirmLabel="确认删除"
+        tone="danger"
+        onConfirm={() => void handleDeletePostConfirm()}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteMem)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteMem(null);
+        }}
+        title="将此记忆标记为已删除？"
+        description="标记后该记忆仍会参与草稿人设矛盾检测，以防止后续发帖出现前后矛盾。"
+        confirmLabel="确认标记"
+        tone="danger"
+        onConfirm={() => void handleConfirmDeleteMemory()}
+      />
     </main>
   );
 }

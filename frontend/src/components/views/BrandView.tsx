@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { GitCompare, X } from "lucide-react";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/biz/ConfirmDialog";
 import {
@@ -30,6 +32,7 @@ export default function BrandsPage() {
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [confirmRollbackVer, setConfirmRollbackVer] = useState<number | null>(null);
+  const [diffVersion, setDiffVersion] = useState<BrandVersionItem | null>(null);
   const [confirmDeleteMarketId, setConfirmDeleteMarketId] = useState<string | null>(null);
 
   // Brand Pack edit form fields
@@ -434,13 +437,24 @@ export default function BrandsPage() {
                           <span className="ml-2 text-slate-600">{v.change_note}</span>
                           <p className="text-[11px] text-slate-400">{new Date(v.created_at).toLocaleString()}</p>
                         </div>
-                        <button
-                          onClick={() => setConfirmRollbackVer(v.version)}
-                          disabled={loading}
-                          className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium hover:bg-slate-100"
-                        >
-                          回退
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setDiffVersion(v)}
+                            className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+                          >
+                            <GitCompare className="h-3 w-3" aria-hidden="true" />
+                            对比
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRollbackVer(v.version)}
+                            disabled={loading}
+                            className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium hover:bg-slate-100"
+                          >
+                            回退
+                          </button>
+                        </div>
                       </div>
                     ))
                   )}
@@ -819,6 +833,140 @@ export default function BrandsPage() {
           </div>
         </>
       )}
+
+      {/* Brand Version Field-Level Diff Modal */}
+      <Dialog.Root
+        open={diffVersion !== null}
+        onOpenChange={(open) => {
+          if (!open) setDiffVersion(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 flex max-h-[85vh] w-[94vw] max-w-3xl -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border bg-white shadow-xl focus:outline-none">
+            <div className="flex items-center justify-between border-b border-border px-5 py-4">
+              <div>
+                <Dialog.Title className="flex items-center gap-2 text-base font-bold text-foreground">
+                  <GitCompare className="h-4 w-4 text-primary" aria-hidden="true" />
+                  版本差异对比：v{diffVersion?.version} ⇄ 当前版本 v{selectedBrand?.version}
+                </Dialog.Title>
+                <Dialog.Description className="mt-0.5 text-xs text-muted-foreground">
+                  {diffVersion?.change_note} · {diffVersion ? new Date(diffVersion.created_at).toLocaleString() : ""}
+                </Dialog.Description>
+              </div>
+              <Dialog.Close asChild>
+                <button type="button" aria-label="关闭差异对比" className="rounded p-1 text-muted-foreground hover:bg-muted">
+                  <X className="h-4 w-4" />
+                </button>
+              </Dialog.Close>
+            </div>
+
+            {diffVersion && selectedBrand && (() => {
+              const snap = diffVersion.snapshot || {};
+              const fields: Array<{ key: keyof BrandItem; label: string }> = [
+                { key: "name", label: "品牌名称" },
+                { key: "category", label: "行业品类" },
+                { key: "market", label: "目标市场" },
+                { key: "core_message", label: "核心母句" },
+                { key: "value_explanation", label: "价值解释" },
+                { key: "banned_phrases", label: "禁用话术" },
+                { key: "approved_aliases", label: "认可的隐晦称呼" },
+                { key: "forbidden_source_patterns", label: "禁止来源标签句式" },
+                { key: "forbidden_competitors", label: "竞品名单" },
+                { key: "dos", label: "发布原则 · 能发" },
+                { key: "donts", label: "发布原则 · 不能发" },
+              ];
+              const fmtVal = (v: unknown) => {
+                if (Array.isArray(v)) return v.length ? v.join(" / ") : "（空）";
+                if (v === null || v === undefined || v === "") return "（空）";
+                return String(v);
+              };
+              const rows = fields.map((f) => {
+                const oldVal = fmtVal(snap[f.key]);
+                const curVal = fmtVal(selectedBrand[f.key]);
+                return { ...f, oldVal, curVal, changed: oldVal !== curVal };
+              });
+              const changedCount = rows.filter((r) => r.changed).length;
+
+              return (
+                <>
+                  <div className="flex-1 space-y-3 overflow-y-auto p-5">
+                    <div className="flex items-center justify-between rounded-md bg-muted/60 px-3 py-2 text-xs">
+                      <span>
+                        共检查 <strong>{rows.length}</strong> 项品牌配置字段，其中{" "}
+                        <strong className={changedCount > 0 ? "text-primary" : "text-emerald-700"}>
+                          {changedCount}
+                        </strong>{" "}
+                        项存在差异
+                      </span>
+                      <span className="text-muted-foreground">红色为历史 v{diffVersion.version}，绿色为当前 v{selectedBrand.version}</span>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {rows.map((r) => (
+                        <div
+                          key={r.key}
+                          className={`rounded-md border p-3 text-xs ${
+                            r.changed ? "border-indigo-200 bg-indigo-50/20" : "border-border bg-white opacity-70"
+                          }`}
+                        >
+                          <div className="mb-1.5 flex items-center justify-between">
+                            <span className="font-semibold text-foreground">{r.label}</span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                r.changed ? "bg-indigo-100 text-indigo-700" : "bg-muted text-muted-foreground"
+                              }`}
+                            >
+                              {r.changed ? "有变更" : "无变化"}
+                            </span>
+                          </div>
+                          {r.changed ? (
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <div className="rounded border border-rose-200 bg-rose-50/70 p-2 text-rose-900">
+                                <p className="mb-0.5 text-[11px] font-semibold text-rose-700">历史 v{diffVersion.version}</p>
+                                <p className="whitespace-pre-wrap break-words">{r.oldVal}</p>
+                              </div>
+                              <div className="rounded border border-emerald-200 bg-emerald-50/70 p-2 text-emerald-900">
+                                <p className="mb-0.5 text-[11px] font-semibold text-emerald-700">当前 v{selectedBrand.version}</p>
+                                <p className="whitespace-pre-wrap break-words">{r.curVal}</p>
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="truncate text-muted-foreground">{r.curVal}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3.5">
+                    <button
+                      type="button"
+                      onClick={() => setDiffVersion(null)}
+                      className="rounded-md border border-border bg-white px-3.5 py-1.5 text-xs font-medium hover:bg-muted"
+                    >
+                      关闭
+                    </button>
+                    {diffVersion.version !== selectedBrand.version && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetVer = diffVersion.version;
+                          setDiffVersion(null);
+                          setConfirmRollbackVer(targetVer);
+                        }}
+                        className="rounded-md bg-primary px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-primary/90"
+                      >
+                        回退至 v{diffVersion.version}
+                      </button>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
 
       <ConfirmDialog
         open={confirmRollbackVer !== null}
