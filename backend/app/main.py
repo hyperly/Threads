@@ -51,3 +51,17 @@ def health() -> dict[str, str]:
 def get_scheduler_status() -> dict:
     """查询后台定时调度器运行状态与最近一次执行汇总。"""
     return scheduler.status()
+
+
+@app.get("/api/v1/system/runtime-mode", tags=["system"])
+def get_runtime_mode() -> dict:
+    """返回系统当前发布模式（演练/真实）与非敏感运行信息，供前端顶栏风险显性提示。"""
+    llm_live = bool(settings.llm_api_key.strip() and settings.llm_provider != "mock")
+    return {
+        "publish_dry_run": bool(settings.threads_publish_dry_run),
+        "llm_live": llm_live,
+        "environment": settings.environment,
+        "app_version": settings.app_version,
+        "default_brand_id": settings.default_brand_id,
+        "default_market": settings.default_market,
+    }

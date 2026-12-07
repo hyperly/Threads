@@ -198,3 +198,15 @@ def test_p0_3_case_usage_logs_idempotent_and_usages_api(client, db_session):
     assert u0["post_type"] == "PR贴"
     assert u0["status"] == "PUBLISHED"
     assert "tiny used bookstore" in u0["body_preview"]
+
+
+def test_u0_runtime_mode_endpoint_exposes_dry_run_without_secrets(client):
+    r = client.get("/api/v1/system/runtime-mode")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["publish_dry_run"] is True
+    assert "llm_live" in data
+    assert "app_version" in data
+    # Zero secret keys leaked
+    dumped = str(data).lower()
+    assert "api_key" not in dumped and "token" not in dumped and "secret" not in dumped

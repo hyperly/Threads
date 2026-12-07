@@ -1,4 +1,19 @@
+import { toApiError } from "@/lib/api/errors";
+
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8000";
+
+export interface RuntimeModeInfo {
+  publish_dry_run: boolean;
+  llm_live: boolean;
+  environment: string;
+  app_version: string;
+  default_brand_id: string;
+  default_market: string;
+}
+
+export function fetchRuntimeMode(): Promise<RuntimeModeInfo> {
+  return apiFetch<RuntimeModeInfo>("/api/v1/system/runtime-mode");
+}
 
 export interface BrandItem {
   brand_id: string;
@@ -460,8 +475,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     cache: "no-store",
   });
   if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(errText || `HTTP ${res.status}`);
+    throw await toApiError(res);
   }
   return res.json() as Promise<T>;
 }

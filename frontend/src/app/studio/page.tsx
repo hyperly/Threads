@@ -199,13 +199,13 @@ export default function StudioPage() {
   const hasAccountMismatch = Boolean(boundAccountId && selectedAccountId && boundAccountId !== selectedAccountId);
 
   return (
-    <main className="mx-auto max-w-[1400px] space-y-6 p-6">
+    <main className="space-y-6 p-6">
       {/* Header + Progress Stepper */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-white p-5 shadow-sm">
         <div>
-          <h1 className="text-lg font-bold text-slate-900">选题与组装配置工作台（核心业务流向导）</h1>
-          <p className="mt-0.5 text-xs text-slate-500">
-            完整串联：1. 输入选题与配置 → 2. 元素检索与组装计划 (CL-20 / GEN-11) → 3. DeepSeek 生成 + L1–L4 四层门禁 → 4. 选号发布
+          <h1 className="text-lg font-bold text-foreground">内容创作工作台</h1>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            1. 选择选题、人设与题材 → 2. 检索参考案例与约束 → 3. AI 生成与发布前自动质检 → 4. 送审或排期
           </p>
         </div>
         <div className="flex items-center gap-2 text-xs font-semibold">
@@ -269,7 +269,7 @@ export default function StudioPage() {
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <label className="block text-xs font-semibold text-slate-700">写作人设 (Persona)</label>
-              <Link href="/accounts" className="text-[11px] font-semibold text-indigo-600 hover:underline">
+              <Link href="/personas" className="text-xs font-semibold text-primary hover:underline">
                 管理 / 新增人设 →
               </Link>
             </div>
@@ -452,7 +452,7 @@ export default function StudioPage() {
               disabled={loadingStep !== null}
               className="rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
             >
-              {loadingStep === "execute" ? "DeepSeek 生成与 L1–L4 门禁检查中..." : "下一步：生成文案并过 L1–L4 门禁 →"}
+              {loadingStep === "execute" ? "正在生成文案并执行自动质检…" : "下一步：生成文案并自动质检 →"}
             </button>
           </div>
         </section>
@@ -500,7 +500,7 @@ export default function StudioPage() {
               <div className="mt-6 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
                 <div className="mb-3 flex items-center justify-between">
                   <h3 className="text-xs font-bold text-emerald-900">Step 4 · 选择发布账号并发布（仅显示 ACTIVE 账号）</h3>
-                  <Link href="/accounts" className="text-xs font-semibold text-indigo-700 hover:underline">
+                  <Link href="/settings/accounts" className="text-xs font-semibold text-primary hover:underline">
                     管理 / 新增 Threads 账号 →
                   </Link>
                 </div>
@@ -542,10 +542,10 @@ export default function StudioPage() {
                     {loadingStep === "publish" ? "正在发布到 Threads..." : "直接通过并立即发布"}
                   </button>
                   <Link
-                    href="/"
-                    className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    href="/review"
+                    className="rounded-md bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary/90"
                   >
-                    去三栏审核台细审 →
+                    前往待审核细审 →
                   </Link>
                 </div>
               </div>

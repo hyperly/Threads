@@ -2,7 +2,47 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  background-color: #f8fafc;
-  color: #0f172a;
+@layer base {
+  :root {
+    --background: 210 40% 98%;
+    --foreground: 222 47% 11%;
+    --muted: 210 40% 96%;
+    --muted-foreground: 215 16% 40%;
+    --border: 214 32% 91%;
+    --primary: 243 75% 59%; /* 操作、链接、选中 */
+    --primary-foreground: 0 0% 100%;
+    --success: 152 60% 36%; /* 通过 / 已发布 / 健康 */
+    --warning: 38 92% 45%; /* 需注意 / 即将过期 */
+    --danger: 350 80% 50%; /* 阻断 / 失败 / 危险操作 */
+    --info: 210 90% 50%; /* 待处理 / 进行中 */
+    --accent-pr: 271 70% 55%; /* 仅用于 "PR 贴" 标识 */
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+  }
+
+  .dark {
+    --background: 222 47% 8%;
+    --foreground: 210 40% 96%;
+    --muted: 217 33% 15%;
+    --muted-foreground: 215 20% 65%;
+    --border: 217 33% 20%;
+    --primary: 243 75% 66%;
+    --primary-foreground: 0 0% 100%;
+  }
+
+  html {
+    font-family: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-size: 14px; /* 正文基线 14px；任何文字不低于 12px */
+    line-height: 22px;
+  }
+
+  :focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+  }
 }
