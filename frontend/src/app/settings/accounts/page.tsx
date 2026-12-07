@@ -1,5 +1,5 @@
-import AccountsPersonasView from "@/components/views/AccountsPersonasView";
+import AccountsView from "@/components/views/AccountsView";
 
 export default function SettingsAccountsPage() {
-  return <AccountsPersonasView initialTab="accounts" singleMode="accounts" />;
+  return <AccountsView />;
 }

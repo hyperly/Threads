@@ -22,13 +22,18 @@
   }
 
   .dark {
-    --background: 222 47% 8%;
+    --background: 222 47% 7%;
     --foreground: 210 40% 96%;
-    --muted: 217 33% 15%;
-    --muted-foreground: 215 20% 65%;
-    --border: 217 33% 20%;
-    --primary: 243 75% 66%;
+    --muted: 217 33% 14%;
+    --muted-foreground: 215 20% 68%;
+    --border: 217 33% 21%;
+    --primary: 243 75% 67%;
     --primary-foreground: 0 0% 100%;
+    --success: 152 60% 44%;
+    --warning: 38 92% 52%;
+    --danger: 350 82% 58%;
+    --info: 210 90% 58%;
+    --accent-pr: 271 75% 66%;
   }
 
   html {
@@ -39,6 +44,48 @@
     @apply bg-background text-foreground;
     font-size: 14px; /* 正文基线 14px；任何文字不低于 12px */
     line-height: 22px;
+  }
+
+  /* Seamless dark-mode surface & typography adaptation across all views */
+  .dark .bg-white,
+  .dark .bg-white\/95 {
+    background-color: hsl(222 44% 11%) !important;
+  }
+
+  .dark .bg-slate-50,
+  .dark .bg-slate-50\/40,
+  .dark .bg-slate-50\/50,
+  .dark .bg-slate-50\/60,
+  .dark .bg-slate-50\/70,
+  .dark .bg-slate-100 {
+    background-color: hsl(217 33% 15%) !important;
+  }
+
+  .dark .border-slate-200,
+  .dark .border-slate-300 {
+    border-color: hsl(var(--border)) !important;
+  }
+
+  .dark .text-slate-900,
+  .dark .text-slate-800 {
+    color: hsl(210 40% 95%) !important;
+  }
+
+  .dark .text-slate-700,
+  .dark .text-slate-600 {
+    color: hsl(215 20% 78%) !important;
+  }
+
+  .dark .text-slate-500 {
+    color: hsl(215 20% 64%) !important;
+  }
+
+  .dark input,
+  .dark select,
+  .dark textarea {
+    background-color: hsl(222 44% 13%);
+    color: hsl(var(--foreground));
+    border-color: hsl(var(--border));
   }
 
   :focus-visible {

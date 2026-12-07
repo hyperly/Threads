@@ -141,7 +141,7 @@ export default function CasesWorkbenchPage() {
       setCases(data);
       setMaintenance(maint);
     } catch (err) {
-      setMsg(`加载案例库失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`加载案例库失败：${errorMessage(err)}`);
     } finally {
       setLoading(false);
     }
@@ -166,10 +166,10 @@ export default function CasesWorkbenchPage() {
     setLoading(true);
     try {
       const res = await restoreCase(caseId);
-      setMsg(`案例 ${res.case_id} 已恢复为活跃状态（当前活跃案例：${res.active_count} 条）`);
+      toast.success(`案例 ${res.case_id} 已恢复为活跃状态（当前活跃案例：${res.active_count} 条）`);
       await loadCases();
     } catch (err) {
-      setMsg(`恢复失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`恢复失败：${errorMessage(err)}`);
     } finally {
       setLoading(false);
     }
@@ -272,11 +272,11 @@ export default function CasesWorkbenchPage() {
         elements: editElements,
         operator: "web-console",
       });
-      setMsg(`案例 ${updated.case_id} 已在线更新并记录审计日志！`);
+      toast.success(`案例 ${updated.case_id} 已在线更新并记录审计日志`);
       setEditingCaseId(null);
       await loadCases();
     } catch (err) {
-      setMsg(`保存修改失败：${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`保存修改失败：${errorMessage(err)}`);
     } finally {
       setLoading(false);
     }

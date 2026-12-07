@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   BarChart3,
+  BookMarked,
   BookOpen,
   CalendarClock,
   CheckSquare,
@@ -16,11 +17,15 @@ import {
   Languages,
   LayoutDashboard,
   Menu,
+  MessageSquareQuote,
+  Moon,
   PenSquare,
   Plug,
   Search,
   Sparkles,
+  Sun,
   Tag,
+  TrendingUp,
   UserCheck,
   Users,
   X,
@@ -28,6 +33,7 @@ import {
 } from "lucide-react";
 import { EnvModeBadge } from "@/components/biz/EnvModeBadge";
 import { useLocale } from "@/lib/i18n/locale";
+import { useTheme } from "@/lib/theme/theme";
 import { cn } from "@/lib/utils";
 
 export interface NavItem {
@@ -69,7 +75,9 @@ export const NAV_GROUPS: NavGroup[] = [
     title: "数据",
     titleEn: "Analytics",
     items: [
-      { href: "/insights", label: "数据与复盘", labelEn: "Insights", desc: "帖子表现、账号记忆、涨粉与元素复盘", descEn: "Posts, growth, memory & elements", icon: BarChart3, keywords: ["analytics", "insights", "复盘", "数据"] },
+      { href: "/insights/posts", label: "帖子表现", labelEn: "Posts", desc: "已发帖子浏览、互动率与相对中位数复盘", descEn: "Post views, engagement & median ratio", icon: BarChart3, keywords: ["analytics", "insights", "posts", "帖子", "数据"] },
+      { href: "/insights/growth", label: "粉丝增长", labelEn: "Growth", desc: "每日粉丝快照与涨粉趋势曲线", descEn: "Follower growth & daily deltas", icon: TrendingUp, keywords: ["followers", "growth", "粉丝", "涨粉"] },
+      { href: "/insights/elements", label: "元素复盘", labelEn: "Elements", desc: "参考元素效果对比与复盘结论写回", descEn: "Element performance & writebacks", icon: BookMarked, keywords: ["elements", "复盘", "元素"] },
     ],
   },
   {
@@ -77,6 +85,7 @@ export const NAV_GROUPS: NavGroup[] = [
     titleEn: "Library & Rules",
     items: [
       { href: "/library/cases", label: "案例库", labelEn: "Case Library", desc: "参考案例、引用记录、准入与批量更新", descEn: "Reference cases, usages & import", icon: BookOpen, keywords: ["cases", "案例", "素材"] },
+      { href: "/library/insertions", label: "植入语料", labelEn: "Insertions", desc: "自然隐晦称呼、禁止句式、禁用话术与质疑词", descEn: "Aliases, banned phrases & skepticism words", icon: MessageSquareQuote, keywords: ["insertions", "语料", "植入", "禁用词"] },
       { href: "/personas", label: "人设", labelEn: "Personas", desc: "写作人设、语气风格与 PR 占比上限", descEn: "Voices, styles & PR ratio caps", icon: Users, keywords: ["persona", "人设"] },
       { href: "/brand", label: "品牌与市场", labelEn: "Brand & Market", desc: "品牌包、市场包、合规红线与版本回退", descEn: "Brand packs, markets & versions", icon: Tag, keywords: ["brand", "market", "品牌", "市场"] },
     ],
@@ -104,6 +113,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { locale, toggleLocale, t } = useLocale();
+  const { resolvedTheme, toggleTheme } = useTheme();
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [searchOpen, setSearchOpen] = React.useState(false);
@@ -299,6 +309,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <kbd className="hidden rounded border border-border bg-white px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground md:inline">
                 Ctrl K
               </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={
+                resolvedTheme === "dark"
+                  ? t("切换为浅色模式", "Switch to Light Mode")
+                  : t("切换为暗色模式", "Switch to Dark Mode")
+              }
+              aria-label={t("切换明暗主题", "Toggle dark mode")}
+              className="inline-flex items-center justify-center rounded-md border border-border bg-white p-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground"
+            >
+              {resolvedTheme === "dark" ? (
+                <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              ) : (
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
             </button>
 
             <button

@@ -30,7 +30,6 @@ export default function BrandsPage() {
   const [selectedMarketId, setSelectedMarketId] = useState<string>("");
   const [versions, setVersions] = useState<BrandVersionItem[]>([]);
   const [loading, setLoading] = useState(false);
-  const [banner, setBanner] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [confirmRollbackVer, setConfirmRollbackVer] = useState<number | null>(null);
   const [diffVersion, setDiffVersion] = useState<BrandVersionItem | null>(null);
   const [confirmDeleteMarketId, setConfirmDeleteMarketId] = useState<string | null>(null);
@@ -88,7 +87,7 @@ export default function BrandsPage() {
         setSelectedMarketId("");
       }
     } catch (err) {
-      setBanner({ type: "error", text: `加载配置失败：${err instanceof Error ? err.message : String(err)}` });
+      toast.error(`加载配置失败：${errorMessage(err)}`);
     } finally {
       setLoading(false);
     }
@@ -147,7 +146,6 @@ export default function BrandsPage() {
   const handleSaveBrand = async () => {
     if (!selectedId) return;
     setLoading(true);
-    setBanner(null);
     try {
       const updated = await updateBrand(selectedId, {
         name: name.trim(),
@@ -164,10 +162,10 @@ export default function BrandsPage() {
         case_library_source: sheetUrl.trim() ? { type: "google_sheet", url: sheetUrl.trim() } : {},
         change_note: changeNote.trim() || "更新品牌包",
       });
-      setBanner({ type: "success", text: `品牌包 ${updated.name} 已保存为 v${updated.version}（关联市场：${updated.market}）！` });
+      toast.success(`品牌包 ${updated.name} 已保存为 v${updated.version}（关联市场：${updated.market}）`);
       await loadAll();
     } catch (err) {
-      setBanner({ type: "error", text: `保存品牌包失败：${err instanceof Error ? err.message : String(err)}` });
+      toast.error(`保存品牌包失败：${errorMessage(err)}`);
     } finally {
       setLoading(false);
     }
@@ -176,7 +174,6 @@ export default function BrandsPage() {
   const handleRollback = async (ver: number) => {
     if (!selectedId) return;
     setLoading(true);
-    setBanner(null);
     try {
       const res = await rollbackBrandVersion(selectedId, ver);
       toast.success(`已回退至 v${ver}，生成新版本 v${res.version}`);
@@ -192,7 +189,6 @@ export default function BrandsPage() {
   const handleCreateBrand = async () => {
     if (!newId.trim() || !newName.trim()) return;
     setLoading(true);
-    setBanner(null);
     try {
       const created = await createBrand({
         brand_id: newId.trim(),
@@ -200,7 +196,7 @@ export default function BrandsPage() {
         core_message: newCore.trim(),
         market: markets[0]?.market_id || "US",
       });
-      setBanner({ type: "success", text: `已新建可替换品牌包 ${created.brand_id}（无需改代码）` });
+      toast.success(`已新建品牌包 ${created.brand_id}`);
       setShowNewBrand(false);
       setNewId("");
       setNewName("");
@@ -208,7 +204,7 @@ export default function BrandsPage() {
       await loadAll();
       setSelectedId(created.brand_id);
     } catch (err) {
-      setBanner({ type: "error", text: `新建品牌包失败：${err instanceof Error ? err.message : String(err)}` });
+      toast.error(`新建品牌包失败：${errorMessage(err)}`);
     } finally {
       setLoading(false);
     }
@@ -218,7 +214,6 @@ export default function BrandsPage() {
     const mid = newMarketId.trim().toUpperCase();
     if (!mid || !newMarketName.trim()) return;
     setLoading(true);
-    setBanner(null);
     try {
       const created = await upsertMarketPack(mid, {
         market_id: mid,
@@ -232,7 +227,7 @@ export default function BrandsPage() {
         safety_exclusions: ["politics", "minors", "family_drama"],
         case_search_directions: ["dating", "green flag", "dating pain points"],
       });
-      setBanner({ type: "success", text: `已新建市场包 ${created.market_id}（${created.name}），可立即编辑详细词表与合规规则` });
+      toast.success(`已新建市场包 ${created.market_id}（${created.name}）`);
       setShowNewMarket(false);
       setNewMarketId("");
       setNewMarketName("");
@@ -240,7 +235,7 @@ export default function BrandsPage() {
       await loadAll();
       setSelectedMarketId(created.market_id);
     } catch (err) {
-      setBanner({ type: "error", text: `新建市场包失败：${err instanceof Error ? err.message : String(err)}` });
+      toast.error(`新建市场包失败：${errorMessage(err)}`);
     } finally {
       setLoading(false);
     }
@@ -249,7 +244,6 @@ export default function BrandsPage() {
   const handleSaveMarket = async () => {
     if (!selectedMarketId) return;
     setLoading(true);
-    setBanner(null);
     try {
       const updated = await upsertMarketPack(selectedMarketId, {
         market_id: selectedMarketId,
@@ -263,13 +257,10 @@ export default function BrandsPage() {
         safety_exclusions: splitComma(mkSafety),
         case_search_directions: splitComma(mkSearchDirs),
       });
-      setBanner({
-        type: "success",
-        text: `市场包 ${updated.market_id}（${updated.name}）已保存并立即生效于 QC-1 AI 味检测、L2 安全排除与评论质疑识别！`,
-      });
+      toast.success(`市场包 ${updated.market_id}（${updated.name}）已保存并立即生效`);
       await loadAll();
     } catch (err) {
-      setBanner({ type: "error", text: `保存市场包失败：${err instanceof Error ? err.message : String(err)}` });
+      toast.error(`保存市场包失败：${errorMessage(err)}`);
     } finally {
       setLoading(false);
     }
@@ -277,7 +268,6 @@ export default function BrandsPage() {
 
   const handleDeleteMarket = async (mid: string) => {
     setLoading(true);
-    setBanner(null);
     try {
       await deleteMarketPack(mid);
       toast.success(`已删除市场包 ${mid}`);
@@ -306,10 +296,7 @@ export default function BrandsPage() {
         <div className="flex items-center gap-2">
           <div className="flex rounded-xl border border-slate-200 bg-slate-100 p-1">
             <button
-              onClick={() => {
-                setActiveTab("brand");
-                setBanner(null);
-              }}
+              onClick={() => setActiveTab("brand")}
               className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition ${
                 activeTab === "brand"
                   ? "bg-white text-indigo-700 shadow-sm"
@@ -319,10 +306,7 @@ export default function BrandsPage() {
               品牌包配置 ({brands.length})
             </button>
             <button
-              onClick={() => {
-                setActiveTab("market");
-                setBanner(null);
-              }}
+              onClick={() => setActiveTab("market")}
               className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition ${
                 activeTab === "market"
                   ? "bg-white text-indigo-700 shadow-sm"
@@ -350,18 +334,6 @@ export default function BrandsPage() {
           )}
         </div>
       </div>
-
-      {banner && (
-        <div
-          className={`rounded-xl border px-4 py-3 text-xs font-medium ${
-            banner.type === "success"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-900"
-              : "border-rose-200 bg-rose-50 text-rose-900"
-          }`}
-        >
-          {banner.text}
-        </div>
-      )}
 
       {/* ==================== TAB 1: BRAND PACK ==================== */}
       {activeTab === "brand" && (
