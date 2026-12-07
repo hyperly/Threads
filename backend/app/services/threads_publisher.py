@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.account import Account
 from app.models.candidate import Candidate
-from app.models.case import CaseElement, ReferenceCase
+from app.models.case import CaseElement, CaseUsageLog, ReferenceCase
 from app.models.publish import PublishTask
 
 GRAPH_BASE_URL = "https://graph.threads.net"
@@ -168,9 +168,15 @@ def refresh_token_if_needed(
             client.close()
 
 
-def _record_usage_counts_cl19(db: Session, candidate: Candidate, now: datetime) -> None:
-    """PRD-v3 CL-19 & CL-20: Increment element/case usage counts on publish;
-    only set ReferenceCase.last_used_at (7-day skeleton cooldown) when used as '骨架'."""
+def _record_usage_counts_cl19(
+    db: Session,
+    candidate: Candidate,
+    now: datetime,
+    *,
+    task: PublishTask | None = None,
+) -> None:
+    """PRD-v3 CL-19 & CL-20 & P0-3: Increment element/case usage counts on publish,
+    set ReferenceCase.last_used_at for skeletons, and idempotently record CaseUsageLog."""
 
     refs = list(candidate.references_data or [])
     touched_case_ids: set[str] = set()
@@ -193,12 +199,43 @@ def _record_usage_counts_cl19(db: Session, candidate: Candidate, now: datetime) 
             if slot == "骨架":
                 skeleton_case_ids.add(cid)
 
+    task_id = task.id if task is not None else None
+    account_id = (task.account_id if (task is not None and task.account_id) else candidate.account_id)
+    threads_post_id = task.threads_post_id if task is not None else None
+    preview = (candidate.body or "").strip()[:200]
+
     for cid in touched_case_ids:
         case_obj = db.get(ReferenceCase, cid)
-        if case_obj is not None:
-            case_obj.usage_count += 1
-            if cid in skeleton_case_ids:
-                case_obj.last_used_at = now
+        if case_obj is None:
+            continue
+
+        # Idempotent guard: never double-count or double-insert for the same (case_id, publish_task_id)
+        if task_id is not None:
+            exists = db.scalar(
+                select(CaseUsageLog.id).where(
+                    CaseUsageLog.case_id == cid,
+                    CaseUsageLog.publish_task_id == task_id,
+                )
+            )
+            if exists is not None:
+                continue
+
+        case_obj.usage_count += 1
+        if cid in skeleton_case_ids:
+            case_obj.last_used_at = now
+
+        db.add(
+            CaseUsageLog(
+                case_id=cid,
+                account_id=account_id,
+                candidate_id=candidate.id,
+                publish_task_id=task_id,
+                threads_post_id=threads_post_id,
+                post_type=candidate.post_type or "日常贴",
+                body_preview=preview,
+                used_at=now,
+            )
+        )
 
 
 def _find_already_published_post_id(
@@ -287,7 +324,7 @@ def execute_publish_task(
                     task.status = "PUBLISHED"
                     task.published_at = now
                     task.error_message = None
-                    _record_usage_counts_cl19(db, cand, now)
+                    _record_usage_counts_cl19(db, cand, now, task=task)
                     from app.services.memory import record_post_memory
 
                     record_post_memory(
@@ -330,7 +367,7 @@ def execute_publish_task(
             task.published_at = now
             task.error_message = None
 
-            _record_usage_counts_cl19(db, cand, now)
+            _record_usage_counts_cl19(db, cand, now, task=task)
             # PRD-v5.1 MEM-2: Automatically record published post into account PostMemory
             from app.services.memory import record_post_memory
 

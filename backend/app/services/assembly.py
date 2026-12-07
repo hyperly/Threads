@@ -80,7 +80,7 @@ def compute_weekly_pr_cap(
     weekly_total_posts: int,
     persona: Persona | None = None,
 ) -> tuple[int, int]:
-    """PRD-v3 GEN-11/GEN-12: Max_PR_Posts_Per_Week = min(available_main_cases, weekly_total * 0.6)."""
+    """P0-1: Configurable PR post cap driven directly by persona.pr_ratio_cap (default 0.20 = 1 PR per 5 posts)."""
 
     available_main_cases = db.scalar(
         select(func.count(ReferenceCase.case_id)).where(
@@ -90,13 +90,11 @@ def compute_weekly_pr_cap(
         )
     ) or 0
 
-    # PRD-v5.1 GEN-2: 默认每个账号每周 PR 帖占 35% (3–4 成)，受库存上限约束
-    ratio_cap = math.floor(weekly_total_posts * 0.35)
-    cap = min(available_main_cases, ratio_cap)
-
-    if persona is not None and persona.pr_ratio_cap is not None:
-        persona_cap = max(1, math.floor(weekly_total_posts * persona.pr_ratio_cap)) if available_main_cases > 0 else 0
-        cap = min(cap, persona_cap)
+    target_ratio = (
+        float(persona.pr_ratio_cap)
+        if (persona is not None and persona.pr_ratio_cap is not None)
+        else 0.20
+    )
 
     seven_days_ago = datetime.now(timezone.utc) - timedelta(days=7)
     pr_stmt = select(func.count(Candidate.id)).where(
@@ -104,7 +102,7 @@ def compute_weekly_pr_cap(
         Candidate.review_status != "REJECTED",
         Candidate.created_at >= seven_days_ago,
     )
-    # PRD-v5.1 GEN-2: Weekly PR usage is scoped per account (fallback to persona if unbound)
+    # Weekly PR usage is scoped per account (fallback to persona if unbound)
     if persona is not None:
         if persona.account_id:
             pr_stmt = pr_stmt.where(Candidate.account_id == persona.account_id)
@@ -112,7 +110,61 @@ def compute_weekly_pr_cap(
             pr_stmt = pr_stmt.where(Candidate.persona_id == persona.id)
     weekly_pr_used = db.scalar(pr_stmt) or 0
 
+    # Strict 0% boundary: never force 1 PR post when ratio is 0 or no insertable main cases exist
+    if target_ratio <= 0.0 or available_main_cases <= 0:
+        return 0, int(weekly_pr_used)
+
+    ratio_cap = math.floor(weekly_total_posts * target_ratio)
+    cap = min(available_main_cases, ratio_cap)
+
     return int(cap), int(weekly_pr_used)
+
+
+def recommend_next_post_type(
+    db: Session,
+    *,
+    account_id: str | None,
+    persona: Persona | None = None,
+) -> PostType:
+    """P0-1 sliding window recommender: e.g. 20% -> 1 PR post per 5 posts (4 daily + 1 PR)."""
+
+    from app.models.publish import PublishTask
+
+    target_ratio = (
+        float(persona.pr_ratio_cap)
+        if (persona is not None and persona.pr_ratio_cap is not None)
+        else 0.20
+    )
+    if target_ratio <= 0.0:
+        return "日常贴"
+    if target_ratio >= 1.0:
+        return "PR贴"
+
+    window_size = max(1, round(1.0 / target_ratio))
+    recent_types: list[str] = []
+
+    if account_id:
+        tasks = list(
+            db.scalars(
+                select(PublishTask)
+                .where(
+                    PublishTask.account_id == account_id,
+                    PublishTask.status.in_(["SCHEDULED", "PUBLISHED"]),
+                )
+                .order_by(PublishTask.scheduled_at.desc())
+                .limit(window_size - 1)
+            ).all()
+        )
+        for t in tasks:
+            cand = db.get(Candidate, t.candidate_id) if t.candidate_id else None
+            if cand is not None:
+                recent_types.append(cand.post_type)
+
+    pr_in_window = sum(1 for pt in recent_types if pt == "PR贴")
+    projected_total = len(recent_types) + 1
+    if (pr_in_window + 1) / max(window_size, projected_total) <= target_ratio + 1e-9 and pr_in_window == 0:
+        return "PR贴"
+    return "日常贴"
 
 
 def compute_element_weight(element: CaseElement, now: datetime) -> float:

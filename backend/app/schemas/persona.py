@@ -17,7 +17,7 @@ class PersonaCreate(BaseModel):
     allowed_genres: list[str] = Field(default_factory=list)
     allowed_skeletons: dict[str, Any] | list[str] = Field(default_factory=dict)
     must_avoid: list[str] = Field(default_factory=list)
-    pr_ratio_cap: float = 0.25
+    pr_ratio_cap: float = Field(default=0.20, ge=0.0, le=1.0)
     publish_policy: dict[str, Any] = Field(default_factory=dict)
 
 

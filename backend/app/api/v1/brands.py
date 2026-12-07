@@ -1,13 +1,15 @@
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models.account import Account, Persona
+from app.models.account import Account, DEFAULT_SCHEDULE_CONFIG, Persona
 from app.models.brand import Brand, BrandVersion
 from app.models.candidate import Candidate
 from app.models.market import ApiSelfTestLog, MarketPack
@@ -45,6 +47,45 @@ def _expires_in_days(expires_at: datetime) -> int:
     return max(0, int(delta.total_seconds() // 86400))
 
 
+_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
+def _parse_hhmm_minutes(val: str) -> int:
+    m = _HHMM_RE.match(val.strip())
+    if not m:
+        raise ValueError(f"时间格式必须为 HH:MM（24小时制），收到: '{val}'")
+    return int(m.group(1)) * 60 + int(m.group(2))
+
+
+def _validate_iana_timezone(tz: str) -> str:
+    cleaned = tz.strip()
+    try:
+        ZoneInfo(cleaned)
+    except Exception as exc:
+        raise ValueError(f"无效的 IANA 时区: '{cleaned}'（示例：America/New_York, America/Los_Angeles）") from exc
+    return cleaned
+
+
+class ScheduleConfig(BaseModel):
+    posts_per_day: int = Field(default=1, ge=1, le=10)
+    window_start: str = Field(default="19:00")
+    window_end: str = Field(default="21:00")
+    randomize_in_window: bool = Field(default=True)
+
+    @model_validator(mode="after")
+    def validate_window(self) -> "ScheduleConfig":
+        start_min = _parse_hhmm_minutes(self.window_start)
+        end_min = _parse_hhmm_minutes(self.window_end)
+        if end_min - start_min < 15:
+            raise ValueError("发布时间窗结束时间必须晚于开始时间，且窗口宽度至少 15 分钟")
+        return self
+
+
+def _normalize_schedule_config(raw: dict | None) -> ScheduleConfig:
+    merged = {**DEFAULT_SCHEDULE_CONFIG, **(raw or {})}
+    return ScheduleConfig.model_validate(merged)
+
+
 class AccountOut(BaseModel):
     id: str
     handle: str
@@ -54,6 +95,7 @@ class AccountOut(BaseModel):
     role: str = "日常号"
     tester_invite_status: str = "已接受"
     timezone: str = "America/New_York"
+    schedule_config: ScheduleConfig = Field(default_factory=ScheduleConfig)
     brand_id: str | None = None
     last_permission_check_at: datetime | None = None
     token_masked: str
@@ -72,6 +114,7 @@ def _to_account_out(acc: Account) -> AccountOut:
         role=acc.role,
         tester_invite_status=acc.tester_invite_status,
         timezone=acc.timezone,
+        schedule_config=_normalize_schedule_config(acc.schedule_config),
         brand_id=acc.brand_id,
         last_permission_check_at=acc.last_permission_check_at,
         token_masked=_mask_token(acc.oauth_access_token),
@@ -89,6 +132,7 @@ class AccountCreate(BaseModel):
     role: Literal["日常号", "PR号"] = "日常号"
     tester_invite_status: Literal["未邀请", "已邀请", "已接受"] = "已接受"
     timezone: str = "America/New_York"
+    schedule_config: ScheduleConfig = Field(default_factory=ScheduleConfig)
     brand_id: str | None = "duet-us"
 
     @field_validator("oauth_access_token")
@@ -99,6 +143,11 @@ class AccountCreate(BaseModel):
             raise ValueError("Threads OAuth Token 为必填项且长度不能少于 10 位")
         return stripped
 
+    @field_validator("timezone")
+    @classmethod
+    def timezone_must_be_valid(cls, v: str) -> str:
+        return _validate_iana_timezone(v)
+
 
 class AccountUpdate(BaseModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=128)
@@ -106,6 +155,7 @@ class AccountUpdate(BaseModel):
     role: Literal["日常号", "PR号"] | None = None
     tester_invite_status: Literal["未邀请", "已邀请", "已接受"] | None = None
     timezone: str | None = None
+    schedule_config: ScheduleConfig | None = None
     brand_id: str | None = None
     oauth_access_token: str | None = Field(default=None, min_length=10)
     verify_before_save: bool = Field(default=True)
@@ -119,6 +169,13 @@ class AccountUpdate(BaseModel):
         if len(stripped) < 10:
             raise ValueError("新 Threads OAuth Token 长度不能少于 10 位")
         return stripped
+
+    @field_validator("timezone")
+    @classmethod
+    def optional_timezone_valid(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return _validate_iana_timezone(v)
 
 
 def _brand_snapshot(brand: Brand) -> dict:
@@ -458,6 +515,7 @@ def create_account(req: AccountCreate, db: Session = Depends(get_db)) -> Account
         role=req.role,
         tester_invite_status=req.tester_invite_status,
         timezone=req.timezone,
+        schedule_config=req.schedule_config.model_dump(),
         brand_id=req.brand_id,
     )
     db.add(acc)
@@ -499,6 +557,8 @@ def update_account(account_id: str, req: AccountUpdate, db: Session = Depends(ge
         acc.tester_invite_status = req.tester_invite_status
     if req.timezone is not None:
         acc.timezone = req.timezone
+    if req.schedule_config is not None:
+        acc.schedule_config = req.schedule_config.model_dump()
     if req.brand_id is not None:
         acc.brand_id = req.brand_id or None
 

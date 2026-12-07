@@ -5,10 +5,12 @@ import {
   CL1CheckResult,
   CaseBatchImportResult,
   CaseMaintenanceSummary,
+  CaseUsagesResponse,
   ReferenceCaseItem,
   archiveCase,
   checkCaseCL1,
   fetchCaseMaintenanceSummary,
+  fetchCaseUsages,
   fetchCases,
   importCasesFile,
   restoreCase,
@@ -63,7 +65,12 @@ export default function CasesWorkbenchPage() {
   const [showRetirementOnly, setShowRetirementOnly] = useState(false);
   const [statusFilter, setStatusFilter] = useState("ADMITTED");
   const [scopeFilter, setScopeFilter] = useState("");
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  // P0-3 Case Detail Drawer (Usages & AI Breakdown)
+  const [drawerCase, setDrawerCase] = useState<ReferenceCaseItem | null>(null);
+  const [drawerTab, setDrawerTab] = useState<"usages" | "breakdown">("usages");
+  const [drawerUsages, setDrawerUsages] = useState<CaseUsagesResponse | null>(null);
+  const [drawerLoading, setDrawerLoading] = useState(false);
 
   // CL-1 & CL-2 Admission form
   const [jsonInput, setJsonInput] = useState(JSON.stringify(SAMPLE_CASE_JSON, null, 2));
@@ -175,6 +182,21 @@ export default function CasesWorkbenchPage() {
       setMsg(`入库失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const openCaseDrawer = async (c: ReferenceCaseItem, tab: "usages" | "breakdown" = "usages") => {
+    setDrawerCase(c);
+    setDrawerTab(tab);
+    setDrawerUsages(null);
+    setDrawerLoading(true);
+    try {
+      const res = await fetchCaseUsages(c.case_id);
+      setDrawerUsages(res);
+    } catch (err) {
+      setMsg(`加载案例引用详情失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDrawerLoading(false);
     }
   };
 
@@ -427,53 +449,56 @@ export default function CasesWorkbenchPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2.5">
                           <span className="font-mono text-xs font-bold text-indigo-700">{c.case_id}</span>
-                          <span className="text-sm font-semibold text-slate-900">{c.title_zh}</span>
+                          <button
+                            type="button"
+                            onClick={() => void openCaseDrawer(c, "usages")}
+                            className="text-left text-sm font-semibold text-slate-900 hover:text-indigo-700 hover:underline"
+                          >
+                            {c.title_zh}
+                          </button>
                           {retireReasons && (
                             <span className="rounded bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800">
                               待淘汰：{retireReasons.join("；")}
                             </span>
                           )}
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                          <span className="rounded bg-slate-100 px-2 py-0.5">{c.form}</span>
-                          <span className="rounded bg-slate-100 px-2 py-0.5">{c.valence}</span>
-                          <span className="rounded bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-800">
-                            用途：{c.usage_scope}
-                          </span>
-                          <span className="rounded bg-purple-50 px-2 py-0.5 font-semibold text-purple-800">
-                            植入：{c.insertion}
-                          </span>
-                          <span className="rounded bg-slate-100 px-2 py-0.5">已用 {c.usage_count} 次</span>
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <button
+                            type="button"
+                            title="点击查看引用详情"
+                            onClick={() => void openCaseDrawer(c, "usages")}
+                            className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                              c.usage_count > 0
+                                ? "bg-indigo-100 text-indigo-800 hover:bg-indigo-200"
+                                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                            }`}
+                          >
+                            用了 {c.usage_count} 次
+                          </button>
                           <button
                             onClick={() => openEditCase(c)}
                             disabled={loading}
-                            className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700 hover:bg-indigo-100"
+                            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                           >
-                            {editingCaseId === c.case_id ? "取消编辑" : "在线编辑"}
+                            {editingCaseId === c.case_id ? "取消编辑" : "编辑"}
                           </button>
                           {c.status === "ADMITTED" ? (
                             <button
                               onClick={() => void handleArchiveCase(c.case_id)}
                               disabled={loading}
-                              className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 font-semibold text-rose-700 hover:bg-rose-100"
+                              className="rounded border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
                             >
-                              淘汰归档
+                              归档
                             </button>
                           ) : c.status === "ARCHIVED" ? (
                             <button
                               onClick={() => void handleRestoreCase(c.case_id)}
                               disabled={loading}
-                              className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700 hover:bg-emerald-100"
+                              className="rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
                             >
-                              恢复活跃
+                              恢复
                             </button>
                           ) : null}
-                          <button
-                            onClick={() => setExpandedId(expandedId === c.case_id ? null : c.case_id)}
-                            className="ml-2 font-semibold text-indigo-600 hover:underline"
-                          >
-                            {expandedId === c.case_id ? "收起元素" : `查看 ${c.elements.length} 个元素`}
-                          </button>
                         </div>
                       </div>
 
@@ -655,26 +680,6 @@ export default function CasesWorkbenchPage() {
                         </div>
                       )}
 
-                      {expandedId === c.case_id && (
-                        <div className="mt-3 space-y-2 border-t border-slate-100 pt-3 text-xs">
-                          <p className="rounded bg-slate-50 p-2.5 text-slate-700">
-                            <strong>首帖存档：</strong>
-                            {c.source?.first_post}
-                          </p>
-                          <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                            {c.elements.map((el) => (
-                              <div key={el.element_id} className="rounded-lg border border-slate-100 bg-slate-50 p-2.5">
-                                <div className="flex justify-between font-mono font-bold text-slate-800">
-                                  <span>{el.element_id}</span>
-                                  <span>{el.role}</span>
-                                </div>
-                                <p className="mt-1 text-slate-700">{el.mechanism}</p>
-                                <p className="mt-0.5 text-[11px] text-slate-500">出处：{el.evidence}</p>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
                     </div>
                   );
                 })}
@@ -781,6 +786,138 @@ export default function CasesWorkbenchPage() {
           )}
         </div>
       </section>
+
+      {/* P0-3 Case Detail Slide-over Drawer (Usages & AI Breakdown) */}
+      {drawerCase && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]">
+          <div className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 p-5">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-bold text-indigo-700">{drawerCase.case_id}</span>
+                  <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800">
+                    用了 {drawerUsages?.usage_count ?? drawerCase.usage_count} 次
+                  </span>
+                </div>
+                <h3 className="mt-1 text-base font-bold text-slate-900">{drawerCase.title_zh}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawerCase(null)}
+                className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+              >
+                关闭 ✕
+              </button>
+            </div>
+
+            <div className="flex gap-2 border-b border-slate-200 px-5 pt-3 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setDrawerTab("usages")}
+                className={`border-b-2 pb-2.5 transition ${
+                  drawerTab === "usages"
+                    ? "border-indigo-600 text-indigo-700"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                引用记录 ({drawerUsages?.usages.length ?? 0})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerTab("breakdown")}
+                className={`border-b-2 pb-2.5 transition ${
+                  drawerTab === "breakdown"
+                    ? "border-indigo-600 text-indigo-700"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                AI 爆点拆解 ({drawerCase.elements.length})
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 text-xs">
+              {drawerTab === "usages" ? (
+                drawerLoading ? (
+                  <p className="py-8 text-center text-slate-400">正在加载引用记录...</p>
+                ) : !drawerUsages || drawerUsages.usages.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-8 text-center text-slate-500">
+                    该案例暂未被任何账号引用
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {drawerUsages.usages.map((u) => (
+                      <div key={u.id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-slate-900">{u.account_handle}</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                u.post_type === "PR贴"
+                                  ? "bg-purple-100 text-purple-800"
+                                  : "bg-slate-200 text-slate-700"
+                              }`}
+                            >
+                              {u.post_type}
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                u.status === "PUBLISHED"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-indigo-100 text-indigo-800"
+                              }`}
+                            >
+                              {u.status === "PUBLISHED" ? "已发布" : u.status}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[11px] text-slate-500">
+                            {u.used_at ? new Date(u.used_at).toLocaleString() : "-"}
+                          </span>
+                        </div>
+                        <p className="mt-2 whitespace-pre-wrap rounded-lg bg-white p-2.5 text-slate-700">
+                          {u.body_preview || "（无正文快照）"}
+                        </p>
+                        {u.threads_post_id && (
+                          <div className="mt-1.5 font-mono text-[10px] text-emerald-700">
+                            Threads Post ID: {u.threads_post_id}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )
+              ) : (
+                <div className="space-y-4">
+                  <div className="rounded-xl bg-slate-50 p-3.5 text-slate-700">
+                    <div className="mb-1 font-bold text-slate-900">原帖首帖存档</div>
+                    <p className="whitespace-pre-wrap leading-relaxed">{drawerCase.source?.first_post || "暂无存档"}</p>
+                  </div>
+                  <div className="space-y-2.5">
+                    {drawerCase.elements.map((el) => (
+                      <div key={el.element_id} className="rounded-xl border border-slate-200 bg-white p-3.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="rounded bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-800">
+                            爆点类型：{el.role}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400">{el.element_id}</span>
+                        </div>
+                        <p className="mt-2 text-slate-800">
+                          <strong>生效原理：</strong>
+                          {el.mechanism}
+                        </p>
+                        <p className="mt-1 font-mono text-[11px] text-slate-600">
+                          <strong>复用句式：</strong>
+                          {el.pattern}
+                        </p>
+                        <p className="mt-1 text-[11px] text-slate-400">出处：{el.evidence}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

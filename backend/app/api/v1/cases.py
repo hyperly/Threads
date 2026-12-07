@@ -7,7 +7,10 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.models.case import CaseAdmissionAudit, CaseElement, InsertionLanguageSample, ReferenceCase
+from app.models.account import Account
+from app.models.candidate import Candidate
+from app.models.case import CaseAdmissionAudit, CaseElement, CaseUsageLog, InsertionLanguageSample, ReferenceCase
+from app.models.publish import PublishTask
 from app.schemas.case import (
     CL1CheckResult,
     CaseAdmissionAuditOut,
@@ -439,6 +442,89 @@ def override_case(
         "case": ReferenceCaseOut.model_validate(case_loaded).model_dump(mode="json"),
         "cl1_result": cl1_result.model_dump(),
         "audit": CaseAdmissionAuditOut.model_validate(audit).model_dump(mode="json"),
+    }
+
+
+@router.get("/{case_id}/usages")
+def list_case_usages(case_id: str, db: Session = Depends(get_db)) -> dict:
+    """P0-3: 查询某案例被哪些账号、在什么时间、用于哪条帖子引用（兼容老数据兜底回溯）。"""
+    case_obj = db.get(ReferenceCase, case_id)
+    if case_obj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Case '{case_id}' not found")
+
+    logs = list(
+        db.scalars(
+            select(CaseUsageLog)
+            .where(CaseUsageLog.case_id == case_id)
+            .order_by(CaseUsageLog.used_at.desc())
+        ).all()
+    )
+
+    usages: list[dict] = []
+    seen_task_ids: set[str] = set()
+
+    for log in logs:
+        acc = db.get(Account, log.account_id) if log.account_id else None
+        task = db.get(PublishTask, log.publish_task_id) if log.publish_task_id else None
+        if log.publish_task_id:
+            seen_task_ids.add(log.publish_task_id)
+        usages.append(
+            {
+                "id": log.id,
+                "used_at": log.used_at.isoformat() if log.used_at else None,
+                "account_id": log.account_id,
+                "account_handle": acc.handle if acc else "-",
+                "account_display_name": acc.display_name if acc else "-",
+                "candidate_id": log.candidate_id,
+                "publish_task_id": log.publish_task_id,
+                "post_type": log.post_type,
+                "status": task.status if task else "PUBLISHED",
+                "threads_post_id": log.threads_post_id or (task.threads_post_id if task else None),
+                "body_preview": log.body_preview,
+            }
+        )
+
+    # Historical fallback: if pre-migration usages exist without CaseUsageLog rows, scan Candidates & PublishTasks
+    if not usages and (case_obj.usage_count or 0) > 0:
+        all_cands = list(db.scalars(select(Candidate).order_by(Candidate.created_at.desc())).all())
+        for cand in all_cands:
+            refs = list(cand.references_data or [])
+            if not any(r.get("case_id") == case_id for r in refs):
+                continue
+            tasks = list(
+                db.scalars(
+                    select(PublishTask)
+                    .where(PublishTask.candidate_id == cand.id, PublishTask.status.in_(["PUBLISHED", "SCHEDULED"]))
+                    .order_by(PublishTask.scheduled_at.desc())
+                ).all()
+            )
+            for t in tasks:
+                if t.id in seen_task_ids:
+                    continue
+                seen_task_ids.add(t.id)
+                acc = db.get(Account, t.account_id or cand.account_id) if (t.account_id or cand.account_id) else None
+                used_dt = t.published_at or t.scheduled_at or cand.created_at
+                usages.append(
+                    {
+                        "id": f"fallback-{t.id}",
+                        "used_at": used_dt.isoformat() if used_dt else None,
+                        "account_id": acc.id if acc else None,
+                        "account_handle": acc.handle if acc else "-",
+                        "account_display_name": acc.display_name if acc else "-",
+                        "candidate_id": cand.id,
+                        "publish_task_id": t.id,
+                        "post_type": cand.post_type or "日常贴",
+                        "status": t.status,
+                        "threads_post_id": t.threads_post_id,
+                        "body_preview": (cand.body or "")[:200],
+                    }
+                )
+
+    return {
+        "case_id": case_obj.case_id,
+        "title_zh": case_obj.title_zh,
+        "usage_count": int(case_obj.usage_count or 0),
+        "usages": usages,
     }
 
 

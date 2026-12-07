@@ -20,13 +20,32 @@ import {
 } from "@/lib/api";
 
 const ALL_GENRES = ["short-story", "chat-log", "profile-card", "ask"] as const;
-const COMMON_TIMEZONES = [
-  "America/New_York",
-  "America/Chicago",
-  "America/Los_Angeles",
-  "Europe/London",
-  "Asia/Shanghai",
-] as const;
+const TIMEZONE_PRESETS: Array<{ value: string; label: string }> = [
+  { value: "America/New_York", label: "America/New_York（美东 / 纽约）" },
+  { value: "America/Chicago", label: "America/Chicago（美中 / 芝加哥）" },
+  { value: "America/Denver", label: "America/Denver（美山 / 丹佛）" },
+  { value: "America/Los_Angeles", label: "America/Los_Angeles（美西 / 洛杉矶）" },
+  { value: "Europe/London", label: "Europe/London（英国 / 伦敦）" },
+  { value: "Asia/Shanghai", label: "Asia/Shanghai（中国 / 北京）" },
+];
+
+function formatPrRatioHint(pctVal: number): string {
+  const pct = Math.max(0, Math.min(100, Math.round(pctVal)));
+  if (pct === 0) return "当前 0%：纯日常号，严格不生成 PR 贴";
+  if (pct === 100) return "当前 100%：允许全部发 PR 贴";
+  const cycle = Math.max(1, Math.round(100 / pct));
+  const daily = Math.max(0, cycle - 1);
+  return `当前 ${pct}%：约每发 ${cycle} 条帖，包含 ${daily} 条日常贴 + 1 条 PR 贴`;
+}
+
+function parsePctToRatio(raw: string, fallback = 0.2): number {
+  const trimmed = raw.trim();
+  if (trimmed === "") return fallback;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) return fallback;
+  const clamped = Math.max(0, Math.min(100, n));
+  return Math.round(clamped) / 100;
+}
 
 export default function AccountsAndPersonasPage() {
   const [activeTab, setActiveTab] = useState<"accounts" | "personas">("accounts");
@@ -44,6 +63,9 @@ export default function AccountsAndPersonasPage() {
   const [accTesterStatus, setAccTesterStatus] = useState<"未邀请" | "已邀请" | "已接受">("已接受");
   const [accBrandId, setAccBrandId] = useState("duet-us");
   const [accTimezone, setAccTimezone] = useState("America/New_York");
+  const [accPostsPerDay, setAccPostsPerDay] = useState("1");
+  const [accWindowStart, setAccWindowStart] = useState("19:00");
+  const [accWindowEnd, setAccWindowEnd] = useState("21:00");
   const [verifyBeforeSave, setVerifyBeforeSave] = useState(true);
 
   // Account Edit state
@@ -54,6 +76,9 @@ export default function AccountsAndPersonasPage() {
   const [editTesterStatus, setEditTesterStatus] = useState<"未邀请" | "已邀请" | "已接受">("已接受");
   const [editBrandId, setEditBrandId] = useState("duet-us");
   const [editTimezone, setEditTimezone] = useState("America/New_York");
+  const [editPostsPerDay, setEditPostsPerDay] = useState("1");
+  const [editWindowStart, setEditWindowStart] = useState("19:00");
+  const [editWindowEnd, setEditWindowEnd] = useState("21:00");
   const [editToken, setEditToken] = useState("");
   const [editVerify, setEditVerify] = useState(true);
 
@@ -63,7 +88,7 @@ export default function AccountsAndPersonasPage() {
   const [pBackstory, setPBackstory] = useState("");
   const [pTraits, setPTraits] = useState("observant, dry_humor, grounded");
   const [pAvoid, setPAvoid] = useState("politics, explicit_sexual_topics");
-  const [pPrCap, setPPrCap] = useState("0.25");
+  const [pPrPct, setPPrPct] = useState("20");
   const [pAccountId, setPAccountId] = useState("");
   const [pGenres, setPGenres] = useState<string[]>(["short-story", "chat-log", "profile-card", "ask"]);
 
@@ -71,7 +96,7 @@ export default function AccountsAndPersonasPage() {
   const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
   const [epName, setEpName] = useState("");
   const [epBackstory, setEpBackstory] = useState("");
-  const [epPrCap, setEpPrCap] = useState("0.25");
+  const [epPrPct, setEpPrPct] = useState("20");
   const [epAccountId, setEpAccountId] = useState("");
 
   const loadAll = useCallback(async () => {
@@ -112,6 +137,12 @@ export default function AccountsAndPersonasPage() {
         tester_invite_status: accTesterStatus,
         brand_id: accBrandId || null,
         timezone: accTimezone,
+        schedule_config: {
+          posts_per_day: Math.max(1, Math.min(10, Number(accPostsPerDay) || 1)),
+          window_start: accWindowStart || "19:00",
+          window_end: accWindowEnd || "21:00",
+          randomize_in_window: true,
+        },
       });
       setBanner({ type: "success", text: `账号 ${created.handle} 已新增并保存！` });
       setHandle("");
@@ -136,6 +167,12 @@ export default function AccountsAndPersonasPage() {
         tester_invite_status?: "未邀请" | "已邀请" | "已接受";
         brand_id?: string | null;
         timezone?: string;
+        schedule_config?: {
+          posts_per_day: number;
+          window_start: string;
+          window_end: string;
+          randomize_in_window: boolean;
+        };
         oauth_access_token?: string;
         verify_before_save?: boolean;
       } = {
@@ -145,6 +182,12 @@ export default function AccountsAndPersonasPage() {
         tester_invite_status: editTesterStatus,
         brand_id: editBrandId || null,
         timezone: editTimezone,
+        schedule_config: {
+          posts_per_day: Math.max(1, Math.min(10, Number(editPostsPerDay) || 1)),
+          window_start: editWindowStart || "19:00",
+          window_end: editWindowEnd || "21:00",
+          randomize_in_window: true,
+        },
         verify_before_save: editVerify,
       };
       if (editToken.trim()) payload.oauth_access_token = editToken.trim();
@@ -232,7 +275,7 @@ export default function AccountsAndPersonasPage() {
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
-        pr_ratio_cap: Number(pPrCap) || 0.25,
+        pr_ratio_cap: parsePctToRatio(pPrPct, 0.2),
       });
       setBanner({ type: "success", text: `写作人设 ${created.persona_key} 已创建！` });
       setPKey("");
@@ -253,7 +296,7 @@ export default function AccountsAndPersonasPage() {
       const updated = await updatePersona(personaId, {
         display_name: epName.trim(),
         backstory: epBackstory.trim(),
-        pr_ratio_cap: Number(epPrCap) || 0.25,
+        pr_ratio_cap: parsePctToRatio(epPrPct, 0.2),
         account_id: epAccountId || null,
       });
       setBanner({ type: "success", text: `已更新人设 ${updated.persona_key}` });
@@ -407,18 +450,57 @@ export default function AccountsAndPersonasPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">时区</label>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">时区（账号本地作息）</label>
                   <select
                     value={accTimezone}
                     onChange={(e) => setAccTimezone(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono text-xs"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
                   >
-                    {COMMON_TIMEZONES.map((tz) => (
-                      <option key={tz} value={tz}>
-                        {tz}
+                    {TIMEZONE_PRESETS.map((tz) => (
+                      <option key={tz.value} value={tz.value}>
+                        {tz.label}
                       </option>
                     ))}
                   </select>
+                </div>
+              </div>
+              <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3 md:col-span-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-indigo-950">默认排期策略（时区 + 随机时间窗）</span>
+                  <span className="text-[11px] text-indigo-700">
+                    预览：默认每天发 {accPostsPerDay || 1} 贴，在 {accTimezone} {accWindowStart}–{accWindowEnd} 之间随机发布
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-600">每日发帖数（1~10）</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={accPostsPerDay}
+                      onChange={(e) => setAccPostsPerDay(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-600">窗口开始时间（本地 HH:MM）</label>
+                    <input
+                      type="time"
+                      value={accWindowStart}
+                      onChange={(e) => setAccWindowStart(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-600">窗口结束时间（本地 HH:MM）</label>
+                    <input
+                      type="time"
+                      value={accWindowEnd}
+                      onChange={(e) => setAccWindowEnd(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </div>
                 </div>
               </div>
             </div>
@@ -478,6 +560,10 @@ export default function AccountsAndPersonasPage() {
                         </span>
                         <span>品牌：{acc.brand_id || "-"}</span>
                         <span className="font-mono">{acc.timezone}</span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700">
+                          排期：每天 {acc.schedule_config?.posts_per_day ?? 1} 贴 ·{" "}
+                          {acc.schedule_config?.window_start ?? "19:00"}–{acc.schedule_config?.window_end ?? "21:00"} 随机
+                        </span>
                         <span>
                           最近保活：
                           {acc.last_permission_check_at
@@ -513,6 +599,9 @@ export default function AccountsAndPersonasPage() {
                             setEditTesterStatus(acc.tester_invite_status || "已接受");
                             setEditBrandId(acc.brand_id || "duet-us");
                             setEditTimezone(acc.timezone || "America/New_York");
+                            setEditPostsPerDay(String(acc.schedule_config?.posts_per_day ?? 1));
+                            setEditWindowStart(acc.schedule_config?.window_start || "19:00");
+                            setEditWindowEnd(acc.schedule_config?.window_end || "21:00");
                             setEditToken("");
                             setEditVerify(true);
                           }
@@ -591,14 +680,51 @@ export default function AccountsAndPersonasPage() {
                         <select
                           value={editTimezone}
                           onChange={(e) => setEditTimezone(e.target.value)}
-                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs"
+                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
                         >
-                          {COMMON_TIMEZONES.map((tz) => (
-                            <option key={tz} value={tz}>
-                              {tz}
+                          {TIMEZONE_PRESETS.map((tz) => (
+                            <option key={tz.value} value={tz.value}>
+                              {tz.label}
                             </option>
                           ))}
+                          {!TIMEZONE_PRESETS.some((tz) => tz.value === editTimezone) && editTimezone && (
+                            <option value={editTimezone}>{editTimezone}</option>
+                          )}
                         </select>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 rounded-lg border border-indigo-100 bg-white p-2.5 md:col-span-3 md:grid-cols-4">
+                        <div>
+                          <label className="mb-0.5 block text-[11px] text-slate-500">每日发帖数</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={10}
+                            value={editPostsPerDay}
+                            onChange={(e) => setEditPostsPerDay(e.target.value)}
+                            className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-0.5 block text-[11px] text-slate-500">时间窗开始</label>
+                          <input
+                            type="time"
+                            value={editWindowStart}
+                            onChange={(e) => setEditWindowStart(e.target.value)}
+                            className="w-full rounded border border-slate-300 px-2 py-1 font-mono text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-0.5 block text-[11px] text-slate-500">时间窗结束</label>
+                          <input
+                            type="time"
+                            value={editWindowEnd}
+                            onChange={(e) => setEditWindowEnd(e.target.value)}
+                            className="w-full rounded border border-slate-300 px-2 py-1 font-mono text-xs"
+                          />
+                        </div>
+                        <div className="flex items-end text-[11px] text-indigo-700">
+                          每天 {editPostsPerDay || 1} 贴 · {editWindowStart}–{editWindowEnd} 随机
+                        </div>
                       </div>
                       <div className="flex items-center justify-between md:col-span-3">
                         <label className="flex items-center gap-2 text-xs text-slate-600">
@@ -684,16 +810,20 @@ export default function AccountsAndPersonasPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">PR 贴占比上限 (0~1)</label>
-                <input
-                  type="number"
-                  step="0.05"
-                  min="0"
-                  max="1"
-                  value={pPrCap}
-                  onChange={(e) => setPPrCap(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
+                <label className="mb-1 block text-xs font-semibold text-slate-700">PR 贴占比上限 (0% ~ 100%)</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    step="5"
+                    min="0"
+                    max="100"
+                    value={pPrPct}
+                    onChange={(e) => setPPrPct(e.target.value)}
+                    className="w-24 rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                  <span className="text-xs font-semibold text-slate-600">%</span>
+                </div>
+                <p className="mt-1 text-[11px] text-indigo-700">{formatPrRatioHint(parsePctToRatio(pPrPct, 0.2) * 100)}</p>
               </div>
             </div>
 
@@ -745,7 +875,7 @@ export default function AccountsAndPersonasPage() {
                             setEditingPersonaId(p.id);
                             setEpName(p.name);
                             setEpBackstory(p.backstory);
-                            setEpPrCap(String(p.pr_ratio_cap));
+                            setEpPrPct(String(Math.round((p.pr_ratio_cap ?? 0.2) * 100)));
                             setEpAccountId(p.account_id || "");
                           }
                         }}
@@ -770,16 +900,24 @@ export default function AccountsAndPersonasPage() {
                         placeholder="人设名称"
                         className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                       />
-                      <input
-                        type="number"
-                        step="0.05"
-                        min="0"
-                        max="1"
-                        value={epPrCap}
-                        onChange={(e) => setEpPrCap(e.target.value)}
-                        placeholder="PR 上限"
-                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                      />
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            step="5"
+                            min="0"
+                            max="100"
+                            value={epPrPct}
+                            onChange={(e) => setEpPrPct(e.target.value)}
+                            placeholder="PR 上限 %"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                          />
+                          <span className="text-xs font-semibold text-slate-600">%</span>
+                        </div>
+                        <p className="mt-0.5 text-[10px] text-indigo-700">
+                          {formatPrRatioHint(parsePctToRatio(epPrPct, 0.2) * 100)}
+                        </p>
+                      </div>
                       <select
                         value={epAccountId}
                         onChange={(e) => setEpAccountId(e.target.value)}

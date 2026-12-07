@@ -1,5 +1,6 @@
 import random
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
@@ -8,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.models.account import Account, Persona
+from app.models.account import Account, DEFAULT_SCHEDULE_CONFIG, Persona
 from app.models.candidate import Candidate
 from app.models.publish import PublishTask
 from app.schemas.review import PublishTaskCreateRequest, PublishTaskOut
@@ -136,43 +137,127 @@ def create_publish_task(
     return _enrich_task(db, task)
 
 
+def _safe_zone(tz_name: str | None) -> ZoneInfo:
+    try:
+        return ZoneInfo((tz_name or "America/New_York").strip())
+    except Exception:
+        return ZoneInfo("America/New_York")
+
+
+def _parse_hhmm(val: str, fallback: tuple[int, int]) -> time:
+    try:
+        h, m = str(val).strip().split(":")
+        return time(int(h), int(m))
+    except Exception:
+        return time(fallback[0], fallback[1])
+
+
 @router.get("/recommend-slot")
 def recommend_publish_slot(
     account_id: str = Query(...),
+    target_date: date | None = Query(default=None),
     min_gap_minutes: int = Query(default=120, ge=30, le=1440),
     db: Session = Depends(get_db),
 ) -> dict:
-    """PRD-v5.1 SCHED-1 & SCHED-3: 按最小间隔与随机偏移推荐下一个非整点发布时间。"""
-    now = datetime.now(timezone.utc)
+    """P0-2: 按账号本地时区与每日时间窗随机推荐发布时间（默认每天 1 贴、19:00-21:00 随机落点）。"""
+
+    account = db.get(Account, account_id)
+    if account is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Account '{account_id}' not found")
+
+    tz_name = (account.timezone or "America/New_York").strip()
+    tz = _safe_zone(tz_name)
+    cfg = {**DEFAULT_SCHEDULE_CONFIG, **(account.schedule_config or {})}
+    posts_per_day = max(1, int(cfg.get("posts_per_day", 1)))
+    win_start_str = str(cfg.get("window_start", "19:00"))
+    win_end_str = str(cfg.get("window_end", "21:00"))
+    randomize = bool(cfg.get("randomize_in_window", True))
+
+    win_start_t = _parse_hhmm(win_start_str, (19, 0))
+    win_end_t = _parse_hhmm(win_end_str, (21, 0))
+
+    now_utc = datetime.now(timezone.utc)
+    now_local = now_utc.astimezone(tz)
+    scan_start_date = target_date or now_local.date()
+
     existing = list(
         db.scalars(
             select(PublishTask)
             .where(
                 PublishTask.account_id == account_id,
                 PublishTask.status.in_(["SCHEDULED", "PUBLISHED"]),
-                PublishTask.scheduled_at >= now - timedelta(hours=24),
+                PublishTask.scheduled_at >= now_utc - timedelta(days=2),
             )
             .order_by(PublishTask.scheduled_at.asc())
         ).all()
     )
-    candidate_slot = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
-    for _ in range(48):
-        conflict = False
-        for t in existing:
-            t_dt = t.scheduled_at.replace(tzinfo=timezone.utc) if t.scheduled_at.tzinfo is None else t.scheduled_at.astimezone(timezone.utc)
-            if abs((candidate_slot - t_dt).total_seconds()) < min_gap_minutes * 60:
-                conflict = True
-                break
-        if not conflict:
-            break
-        candidate_slot += timedelta(minutes=min_gap_minutes)
+    existing_local = [
+        (
+            t.scheduled_at.replace(tzinfo=timezone.utc)
+            if t.scheduled_at.tzinfo is None
+            else t.scheduled_at.astimezone(timezone.utc)
+        ).astimezone(tz)
+        for t in existing
+    ]
 
-    jitter = random.choice([-7, -5, -3, 4, 6, 8, 11])
-    recommended = candidate_slot + timedelta(minutes=jitter)
+    chosen_local: datetime | None = None
+    for day_offset in range(14):
+        cand_date = scan_start_date + timedelta(days=day_offset)
+        day_tasks = [dt for dt in existing_local if dt.date() == cand_date]
+        if len(day_tasks) >= posts_per_day:
+            continue
+
+        win_start_dt = datetime.combine(cand_date, win_start_t, tzinfo=tz)
+        win_end_dt = datetime.combine(cand_date, win_end_t, tzinfo=tz)
+        if win_end_dt <= win_start_dt:
+            win_end_dt = win_start_dt + timedelta(hours=2)
+
+        if cand_date == now_local.date():
+            if now_local >= win_end_dt - timedelta(minutes=10):
+                continue
+            effective_start = max(win_start_dt, now_local + timedelta(minutes=10))
+        elif cand_date < now_local.date():
+            continue
+        else:
+            effective_start = win_start_dt
+
+        total_window_mins = max(1, int((win_end_dt - win_start_dt).total_seconds() // 60))
+        if posts_per_day > 1:
+            seg_len = max(1, total_window_mins // posts_per_day)
+            picked_seg: tuple[datetime, datetime] | None = None
+            for seg_idx in range(posts_per_day):
+                s_start = win_start_dt + timedelta(minutes=seg_idx * seg_len)
+                s_end = win_end_dt if seg_idx == posts_per_day - 1 else (s_start + timedelta(minutes=seg_len))
+                if s_end <= effective_start:
+                    continue
+                s_start = max(s_start, effective_start)
+                if not any(s_start <= dt <= s_end for dt in day_tasks):
+                    picked_seg = (s_start, s_end)
+                    break
+            seg_start, seg_end = picked_seg or (effective_start, win_end_dt)
+        else:
+            seg_start, seg_end = effective_start, win_end_dt
+
+        span_mins = max(0, int((seg_end - seg_start).total_seconds() // 60))
+        offset_mins = random.randint(1, span_mins) if (randomize and span_mins >= 1) else 0
+        chosen_local = (seg_start + timedelta(minutes=offset_mins)).replace(second=0, microsecond=0)
+        break
+
+    if chosen_local is None:
+        fallback_date = scan_start_date + timedelta(days=14)
+        offset_mins = random.randint(1, 59) if randomize else 0
+        chosen_local = datetime.combine(fallback_date, win_start_t, tzinfo=tz) + timedelta(minutes=offset_mins)
+
+    recommended_utc = chosen_local.astimezone(timezone.utc)
+    tz_abbr = chosen_local.tzname() or tz_name
     return {
         "account_id": account_id,
-        "recommended_at": recommended.isoformat(),
-        "jitter_minutes": jitter,
+        "recommended_at": recommended_utc.isoformat(),
+        "local_display": f"{chosen_local.strftime('%Y-%m-%d %H:%M')} {tz_abbr}",
+        "timezone": tz_name,
+        "window_label": f"{win_start_str}–{win_end_str}",
+        "posts_per_day": posts_per_day,
+        "jitter_minutes": offset_mins,
         "min_gap_minutes": min_gap_minutes,
     }
 
@@ -182,14 +267,15 @@ def get_publish_calendar(
     days: int = Query(default=7, ge=3, le=14),
     db: Session = Depends(get_db),
 ) -> dict:
-    """PRD-v5.1 PG-09 & SCHED-2: 按账号分泳道返回排期日历与本周日常帖/PR 帖比例。"""
-    now = datetime.now(timezone.utc)
-    start_day = now.date()
+    """PRD-v5.1 PG-09 & P0-1/P0-2: 按账号本地时区归日返回排期日历、PR 目标/实际占比与排期策略。"""
+    now_utc = datetime.now(timezone.utc)
+    accounts = list(db.scalars(select(Account).order_by(Account.created_at.asc())).all())
+    primary_tz = _safe_zone(accounts[0].timezone if accounts else "America/New_York")
+    start_day = now_utc.astimezone(primary_tz).date()
     date_columns = [(start_day + timedelta(days=i)).isoformat() for i in range(days)]
 
-    accounts = list(db.scalars(select(Account).order_by(Account.created_at.asc())).all())
-    week_ago = now - timedelta(days=7)
-    end_dt = now + timedelta(days=days + 1)
+    week_ago = now_utc - timedelta(days=7)
+    end_dt = now_utc + timedelta(days=days + 2)
 
     tasks = list(
         db.scalars(
@@ -200,19 +286,34 @@ def get_publish_calendar(
     )
     enriched = [_enrich_task(db, t) for t in tasks]
 
+    personas = list(db.scalars(select(Persona)).all())
+    persona_by_acc: dict[str, Persona] = {}
+    for p in personas:
+        if p.account_id and p.account_id not in persona_by_acc:
+            persona_by_acc[p.account_id] = p
+
     lanes = []
     for acc in accounts:
+        acc_tz = _safe_zone(acc.timezone)
+        acc_cfg = {**DEFAULT_SCHEDULE_CONFIG, **(acc.schedule_config or {})}
+        acc_persona = persona_by_acc.get(acc.id)
+        pr_target = float(acc_persona.pr_ratio_cap) if (acc_persona and acc_persona.pr_ratio_cap is not None) else 0.20
+
         acc_tasks = [t for t in enriched if t.account_id == acc.id]
-        pr_count = sum(1 for t in acc_tasks if t.candidate_post_type == "PR贴" and t.status != "EXPIRED")
-        daily_count = sum(1 for t in acc_tasks if t.candidate_post_type != "PR贴" and t.status != "EXPIRED")
+        pr_count = sum(1 for t in acc_tasks if t.candidate_post_type == "PR贴" and t.status not in {"EXPIRED", "DELETED"})
+        daily_count = sum(1 for t in acc_tasks if t.candidate_post_type != "PR贴" and t.status not in {"EXPIRED", "DELETED"})
         total = pr_count + daily_count
         pr_ratio = round(pr_count / total, 2) if total > 0 else 0.0
 
         by_date: dict[str, list[dict]] = {d: [] for d in date_columns}
         for t in acc_tasks:
-            d_str = t.scheduled_at.date().isoformat()
+            sched_utc = t.scheduled_at.replace(tzinfo=timezone.utc) if t.scheduled_at.tzinfo is None else t.scheduled_at.astimezone(timezone.utc)
+            local_dt = sched_utc.astimezone(acc_tz)
+            d_str = local_dt.date().isoformat()
             if d_str in by_date:
-                by_date[d_str].append(t.model_dump(mode="json"))
+                item = t.model_dump(mode="json")
+                item["local_time_display"] = f"{local_dt.strftime('%H:%M')} {local_dt.tzname() or acc.timezone}"
+                by_date[d_str].append(item)
 
         lanes.append(
             {
@@ -221,9 +322,13 @@ def get_publish_calendar(
                 "display_name": acc.display_name,
                 "role": acc.role,
                 "status": acc.status,
+                "timezone": acc.timezone,
+                "schedule_config": acc_cfg,
                 "weekly_daily_posts": daily_count,
                 "weekly_pr_posts": pr_count,
                 "weekly_pr_ratio": pr_ratio,
+                "pr_ratio_target": pr_target,
+                "pr_ratio_actual": pr_ratio,
                 "tasks_by_date": by_date,
             }
         )

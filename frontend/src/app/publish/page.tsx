@@ -10,6 +10,7 @@ import {
   fetchAccounts,
   fetchPublishCalendar,
   fetchPublishTasks,
+  recommendPublishSlot,
   updatePublishTask,
 } from "@/lib/api";
 
@@ -71,6 +72,24 @@ export default function PublishSchedulePage() {
     setEditTime(toLocalDatetimeInputValue(t.scheduled_at));
     setEditAccountId(t.account_id || accounts[0]?.id || "");
     setEditAllowMismatch(false);
+  };
+
+  const handleRecommendRandomSlot = async (accountId: string) => {
+    if (!accountId) return;
+    setLoading(true);
+    setBanner(null);
+    try {
+      const slot = await recommendPublishSlot(accountId);
+      setEditTime(toLocalDatetimeInputValue(slot.recommended_at));
+      setBanner({
+        type: "success",
+        text: `已按账号时区（${slot.timezone}，窗口 ${slot.window_label}，每天 ${slot.posts_per_day} 贴）随机推荐：${slot.local_display}`,
+      });
+    } catch (err) {
+      setBanner({ type: "error", text: `推荐排期失败：${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleSaveReschedule = async (taskId: string) => {
@@ -172,7 +191,7 @@ export default function PublishSchedulePage() {
         <div>
           <h1 className="text-lg font-bold text-slate-900">PG-09 分账号泳道排期日历（SCHED-1 ~ SCHED-7）</h1>
           <p className="mt-0.5 text-xs text-slate-500">
-            按账号分泳道展示未来 7 天排期与本周日常帖/PR 帖比例（目标 30%–40%），支持拖动未发布卡片改期、幂等防重发与自动重试。
+            按账号本地时区归日展示未来 7 天排期与 PR 占比（默认 20%，可在「账号与人设」按人设配置），支持时区随机时间窗一键排期与拖动改期。
           </p>
         </div>
 
@@ -231,8 +250,10 @@ export default function PublishSchedulePage() {
             </thead>
             <tbody className="divide-y divide-slate-200">
               {calendar.lanes.map((lane) => {
-                const prPct = Math.round(lane.weekly_pr_ratio * 100);
-                const ratioHealthy = prPct >= 30 && prPct <= 40;
+                const prPct = Math.round((lane.pr_ratio_actual ?? lane.weekly_pr_ratio) * 100);
+                const targetPct = Math.round((lane.pr_ratio_target ?? 0.2) * 100);
+                const ratioHealthy = prPct <= targetPct;
+                const schedCfg = lane.schedule_config;
                 return (
                   <tr key={lane.account_id} className="align-top">
                     <td className="border-r border-slate-200 bg-slate-50/50 p-3">
@@ -240,16 +261,24 @@ export default function PublishSchedulePage() {
                       <div className="mt-0.5 text-[11px] text-slate-500">
                         {lane.display_name} · {lane.role}
                       </div>
+                      <div className="mt-1 text-[10px] text-slate-500">
+                        <span className="font-mono">{lane.timezone || "America/New_York"}</span>
+                        {schedCfg && (
+                          <span className="ml-1">
+                            · 每天{schedCfg.posts_per_day}贴 ({schedCfg.window_start}–{schedCfg.window_end})
+                          </span>
+                        )}
+                      </div>
                       <div className="mt-2 space-y-1 text-[11px]">
                         <div className="flex justify-between">
                           <span>日常 {lane.weekly_daily_posts} / PR {lane.weekly_pr_posts}</span>
-                          <span className={ratioHealthy ? "font-bold text-emerald-700" : "font-semibold text-indigo-700"}>
-                            PR {prPct}%
+                          <span className={ratioHealthy ? "font-bold text-emerald-700" : "font-bold text-amber-700"}>
+                            PR {prPct}% / 目标 {targetPct}%
                           </span>
                         </div>
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
                           <div
-                            className={`h-full ${ratioHealthy ? "bg-emerald-500" : "bg-indigo-500"}`}
+                            className={`h-full ${ratioHealthy ? "bg-emerald-500" : "bg-amber-500"}`}
                             style={{ width: `${Math.min(100, prPct)}%` }}
                           />
                         </div>
@@ -289,7 +318,7 @@ export default function PublishSchedulePage() {
                                   }`}
                                 >
                                   <div className="flex items-center justify-between gap-1 font-mono font-bold">
-                                    <span>{timeStr}</span>
+                                    <span>{t.local_time_display || timeStr}</span>
                                     <span className="rounded bg-slate-100 px-1 py-0.5 text-[10px]">{t.status}</span>
                                   </div>
                                   <div className="mt-1 flex flex-wrap gap-1 text-[10px]">
@@ -474,7 +503,15 @@ export default function PublishSchedulePage() {
                           ))}
                         </select>
                       </div>
-                      <div className="flex items-end">
+                      <div className="flex items-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleRecommendRandomSlot(editAccountId || t.account_id || "")}
+                          disabled={loading || !(editAccountId || t.account_id)}
+                          className="rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-40"
+                        >
+                          按时区窗口随机推荐
+                        </button>
                         <button
                           onClick={() => void handleSaveReschedule(t.id)}
                           disabled={
@@ -486,7 +523,7 @@ export default function PublishSchedulePage() {
                                 !editAllowMismatch,
                             )
                           }
-                          className="w-full rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+                          className="flex-1 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
                         >
                           保存排期修改
                         </button>

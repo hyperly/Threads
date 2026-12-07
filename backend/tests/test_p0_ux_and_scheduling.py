@@ -1,0 +1,200 @@
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from app.models.account import Account, Persona
+from app.models.candidate import Candidate
+from app.models.case import CaseUsageLog, ReferenceCase
+from app.models.publish import PublishTask
+from app.services.assembly import compute_weekly_pr_cap, recommend_next_post_type
+from app.services.seed_loader import load_brand_from_json, load_persona_from_json, load_seed_cases
+from app.services.threads_publisher import _record_usage_counts_cl19, execute_publish_task
+
+
+def test_p0_1_pr_ratio_default_20_zero_cap_and_five_post_cycle(client, db_session):
+    load_brand_from_json(db_session)
+    load_persona_from_json(db_session)
+    load_seed_cases(db_session)
+
+    # 1. Creating a persona without specifying pr_ratio_cap defaults to 0.20
+    r_create = client.post(
+        "/api/v1/personas",
+        json={
+            "persona_id": "persona-p0-default-20",
+            "brand_id": "duet-us",
+            "display_name": "Default 20% Persona",
+        },
+    )
+    assert r_create.status_code == 201, r_create.text
+    assert abs(r_create.json()["pr_ratio_cap"] - 0.20) < 1e-6
+
+    p = db_session.query(Persona).filter(Persona.persona_key == "persona-p0-default-20").first()
+    assert p is not None
+
+    # 5-post window at 20% -> cap = 1 PR post (4 daily + 1 PR)
+    cap_5, _ = compute_weekly_pr_cap(db_session, weekly_total_posts=5, persona=p)
+    assert cap_5 == 1
+
+    # 2. Strict 0% boundary: cap must be 0, never forced to 1
+    r_zero = client.patch(f"/api/v1/personas/{p.id}", json={"pr_ratio_cap": 0.0})
+    assert r_zero.status_code == 200
+    assert r_zero.json()["pr_ratio_cap"] == 0.0
+    db_session.refresh(p)
+    cap_zero, _ = compute_weekly_pr_cap(db_session, weekly_total_posts=10, persona=p)
+    assert cap_zero == 0
+    assert recommend_next_post_type(db_session, account_id=None, persona=p) == "日常贴"
+
+
+def test_p0_2_timezone_random_window_scheduling_and_rollover(client, db_session):
+    load_brand_from_json(db_session)
+
+    # Reject invalid IANA timezone
+    r_bad = client.post(
+        "/api/v1/accounts",
+        json={
+            "handle": "@bad_tz_user",
+            "display_name": "Bad TZ",
+            "oauth_access_token": "tok_invalid_tz_12345",
+            "verify_before_save": False,
+            "timezone": "Mars/Olympus",
+        },
+    )
+    assert r_bad.status_code == 422
+
+    # Create NY (19:00-21:00) and LA (18:00-20:00) accounts
+    r_ny = client.post(
+        "/api/v1/accounts",
+        json={
+            "handle": "@ny_window_acc",
+            "display_name": "NY Acc",
+            "oauth_access_token": "tok_ny_window_123456",
+            "verify_before_save": False,
+            "timezone": "America/New_York",
+            "schedule_config": {
+                "posts_per_day": 1,
+                "window_start": "19:00",
+                "window_end": "21:00",
+                "randomize_in_window": True,
+            },
+        },
+    )
+    assert r_ny.status_code == 201, r_ny.text
+    ny_id = r_ny.json()["id"]
+
+    r_la = client.post(
+        "/api/v1/accounts",
+        json={
+            "handle": "@la_window_acc",
+            "display_name": "LA Acc",
+            "oauth_access_token": "tok_la_window_123456",
+            "verify_before_save": False,
+            "timezone": "America/Los_Angeles",
+            "schedule_config": {
+                "posts_per_day": 1,
+                "window_start": "18:00",
+                "window_end": "20:00",
+                "randomize_in_window": True,
+            },
+        },
+    )
+    assert r_la.status_code == 201, r_la.text
+    la_id = r_la.json()["id"]
+
+    # Pick a future date (3 days from now) so window is guaranteed open
+    future_date = (datetime.now(timezone.utc) + timedelta(days=3)).date()
+
+    for acc_id, tz_name, start_h, end_h in [
+        (ny_id, "America/New_York", 19, 21),
+        (la_id, "America/Los_Angeles", 18, 20),
+    ]:
+        r_slot = client.get(f"/api/v1/publish/recommend-slot?account_id={acc_id}&target_date={future_date.isoformat()}")
+        assert r_slot.status_code == 200, r_slot.text
+        data = r_slot.json()
+        assert data["timezone"] == tz_name
+        local_dt = datetime.fromisoformat(data["recommended_at"]).astimezone(ZoneInfo(tz_name))
+        assert local_dt.date() == future_date
+        mins = local_dt.hour * 60 + local_dt.minute
+        assert start_h * 60 <= mins <= end_h * 60
+
+    # Occupy future_date on NY account -> next recommend must roll over to future_date + 1 day
+    ny_tz = ZoneInfo("America/New_York")
+    occupied_utc = datetime(future_date.year, future_date.month, future_date.day, 20, 0, tzinfo=ny_tz).astimezone(timezone.utc)
+    db_session.add(
+        PublishTask(
+            account_id=ny_id,
+            scheduled_at=occupied_utc,
+            status="SCHEDULED",
+        )
+    )
+    db_session.commit()
+
+    r_next = client.get(f"/api/v1/publish/recommend-slot?account_id={ny_id}&target_date={future_date.isoformat()}")
+    assert r_next.status_code == 200
+    rolled_local = datetime.fromisoformat(r_next.json()["recommended_at"]).astimezone(ny_tz)
+    assert rolled_local.date() == future_date + timedelta(days=1)
+
+
+def test_p0_3_case_usage_logs_idempotent_and_usages_api(client, db_session):
+    load_brand_from_json(db_session)
+    load_persona_from_json(db_session)
+    load_seed_cases(db_session)
+
+    acc = db_session.query(Account).first()
+    persona = db_session.query(Persona).first()
+    ref_case = db_session.query(ReferenceCase).order_by(ReferenceCase.case_id.asc()).first()
+    assert acc and persona and ref_case
+
+    before_count = ref_case.usage_count
+    cand = Candidate(
+        account_id=acc.id,
+        persona_id=persona.id,
+        genre="short-story",
+        post_type="PR贴",
+        body="Mentioned a tiny used bookstore once on Tuesday and he remembered it on Saturday.",
+        references_data=[
+            {
+                "case_id": ref_case.case_id,
+                "element_id": ref_case.elements[0].element_id,
+                "slot": "骨架",
+            }
+        ],
+        review_status="APPROVED",
+    )
+    db_session.add(cand)
+    db_session.flush()
+
+    task = PublishTask(
+        candidate_id=cand.id,
+        account_id=acc.id,
+        scheduled_at=datetime.now(timezone.utc),
+        status="SCHEDULED",
+    )
+    db_session.add(task)
+    db_session.commit()
+
+    # Publish in dry-run -> usage_count += 1 and CaseUsageLog recorded
+    published = execute_publish_task(db_session, task.id, dry_run=True)
+    assert published.status == "PUBLISHED"
+
+    db_session.refresh(ref_case)
+    assert ref_case.usage_count == before_count + 1
+
+    # Re-calling _record_usage_counts_cl19 with same task must be strictly idempotent
+    _record_usage_counts_cl19(db_session, cand, datetime.now(timezone.utc), task=published)
+    db_session.commit()
+    db_session.refresh(ref_case)
+    assert ref_case.usage_count == before_count + 1
+    log_rows = db_session.query(CaseUsageLog).filter(CaseUsageLog.case_id == ref_case.case_id).all()
+    assert len(log_rows) == 1
+
+    # Verify GET /api/v1/cases/{case_id}/usages response
+    r_usages = client.get(f"/api/v1/cases/{ref_case.case_id}/usages")
+    assert r_usages.status_code == 200, r_usages.text
+    payload = r_usages.json()
+    assert payload["case_id"] == ref_case.case_id
+    assert payload["usage_count"] == before_count + 1
+    assert len(payload["usages"]) == 1
+    u0 = payload["usages"][0]
+    assert u0["account_handle"] == acc.handle
+    assert u0["post_type"] == "PR贴"
+    assert u0["status"] == "PUBLISHED"
+    assert "tiny used bookstore" in u0["body_preview"]

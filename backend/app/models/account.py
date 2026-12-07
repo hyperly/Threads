@@ -16,6 +16,18 @@ def new_uuid() -> str:
     return str(uuid.uuid4())
 
 
+DEFAULT_SCHEDULE_CONFIG: dict = {
+    "posts_per_day": 1,
+    "window_start": "19:00",
+    "window_end": "21:00",
+    "randomize_in_window": True,
+}
+
+
+def default_schedule_config() -> dict:
+    return dict(DEFAULT_SCHEDULE_CONFIG)
+
+
 class Account(Base):
     __tablename__ = "accounts"
 
@@ -29,6 +41,7 @@ class Account(Base):
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="日常号")  # 日常号 | PR号
     tester_invite_status: Mapped[str] = mapped_column(String(32), nullable=False, default="已接受")  # 未邀请 | 已邀请 | 已接受
     timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="America/New_York")
+    schedule_config: Mapped[dict] = mapped_column(JSONBCompat, nullable=False, default=default_schedule_config)
     brand_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_permission_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -60,7 +73,7 @@ class Persona(Base):
     allowed_genres: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
     allowed_skeletons: Mapped[dict | list] = mapped_column(JSONBCompat, nullable=False, default=dict)
     must_avoid_topics: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
-    pr_ratio_cap: Mapped[float] = mapped_column(Float, nullable=False, default=0.25)
+    pr_ratio_cap: Mapped[float] = mapped_column(Float, nullable=False, default=0.20)
     publish_policy: Mapped[dict] = mapped_column(JSONBCompat, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

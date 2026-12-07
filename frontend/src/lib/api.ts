@@ -86,12 +86,20 @@ export interface PersonaItem {
   pr_ratio_cap: number;
 }
 
+export interface ScheduleConfigItem {
+  posts_per_day: number;
+  window_start: string;
+  window_end: string;
+  randomize_in_window: boolean;
+}
+
 export interface PublishTaskDetail {
   id: string;
   candidate_id: string | null;
   account_id: string | null;
   idempotency_key?: string | null;
   scheduled_at: string;
+  local_time_display?: string;
   jitter_minutes?: number;
   latest_publish_at?: string | null;
   retry_count?: number;
@@ -120,15 +128,30 @@ export interface PublishCalendarLane {
   display_name: string;
   role: string;
   status: string;
+  timezone?: string;
+  schedule_config?: ScheduleConfigItem;
   weekly_daily_posts: number;
   weekly_pr_posts: number;
   weekly_pr_ratio: number;
+  pr_ratio_target?: number;
+  pr_ratio_actual?: number;
   tasks_by_date: Record<string, PublishTaskDetail[]>;
 }
 
 export interface PublishCalendarResponse {
   dates: string[];
   lanes: PublishCalendarLane[];
+}
+
+export interface RecommendSlotResponse {
+  account_id: string;
+  recommended_at: string;
+  local_display: string;
+  timezone: string;
+  window_label: string;
+  posts_per_day: number;
+  jitter_minutes: number;
+  min_gap_minutes: number;
 }
 
 export interface AccountItem {
@@ -140,6 +163,7 @@ export interface AccountItem {
   role: "日常号" | "PR号";
   tester_invite_status: "未邀请" | "已邀请" | "已接受";
   timezone: string;
+  schedule_config?: ScheduleConfigItem;
   brand_id: string | null;
   last_permission_check_at: string | null;
   token_masked: string;
@@ -621,6 +645,7 @@ export function createAccount(payload: {
   role?: "日常号" | "PR号";
   tester_invite_status?: "未邀请" | "已邀请" | "已接受";
   timezone?: string;
+  schedule_config?: ScheduleConfigItem;
   brand_id?: string | null;
 }): Promise<AccountItem> {
   return apiFetch<AccountItem>("/api/v1/accounts", {
@@ -637,6 +662,7 @@ export function updateAccount(
     role?: "日常号" | "PR号";
     tester_invite_status?: "未邀请" | "已邀请" | "已接受";
     timezone?: string;
+    schedule_config?: ScheduleConfigItem;
     brand_id?: string | null;
     oauth_access_token?: string;
     verify_before_save?: boolean;
@@ -821,6 +847,31 @@ export function importCasesFile(payload: {
   });
 }
 
+export interface CaseUsageItem {
+  id: string;
+  used_at: string | null;
+  account_id: string | null;
+  account_handle: string;
+  account_display_name: string;
+  candidate_id: string | null;
+  publish_task_id: string | null;
+  post_type: string;
+  status: string;
+  threads_post_id: string | null;
+  body_preview: string;
+}
+
+export interface CaseUsagesResponse {
+  case_id: string;
+  title_zh: string;
+  usage_count: number;
+  usages: CaseUsageItem[];
+}
+
+export function fetchCaseUsages(caseId: string): Promise<CaseUsagesResponse> {
+  return apiFetch<CaseUsagesResponse>(`/api/v1/cases/${encodeURIComponent(caseId)}/usages`);
+}
+
 export function fetchReviewDeck(candidateId: string): Promise<ReviewDeck> {
   return apiFetch<ReviewDeck>(`/api/v1/candidates/${candidateId}/review-deck`);
 }
@@ -851,6 +902,12 @@ export function fetchPublishTasks(status?: string): Promise<PublishTaskDetail[]>
 
 export function fetchPublishCalendar(days = 7): Promise<PublishCalendarResponse> {
   return apiFetch<PublishCalendarResponse>(`/api/v1/publish/calendar?days=${days}`);
+}
+
+export function recommendPublishSlot(accountId: string, targetDate?: string): Promise<RecommendSlotResponse> {
+  const params = new URLSearchParams({ account_id: accountId });
+  if (targetDate) params.set("target_date", targetDate);
+  return apiFetch<RecommendSlotResponse>(`/api/v1/publish/recommend-slot?${params.toString()}`);
 }
 
 export function updatePublishTask(

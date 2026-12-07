@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime, timezone
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -118,3 +118,31 @@ class InsertionLanguageSample(Base):
     use_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class CaseUsageLog(Base):
+    """P0-3: Tracks every published/referenced usage of a ReferenceCase with account & post snapshot."""
+
+    __tablename__ = "case_usage_logs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_uuid)
+    case_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("reference_cases.case_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    account_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    candidate_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("candidates.id", ondelete="SET NULL"), nullable=True
+    )
+    publish_task_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("publish_tasks.id", ondelete="SET NULL"), nullable=True
+    )
+    threads_post_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    post_type: Mapped[str] = mapped_column(String(32), nullable=False, default="日常贴")
+    body_preview: Mapped[str] = mapped_column(String(280), nullable=False, default="")
+    used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+    __table_args__ = (
+        UniqueConstraint("case_id", "publish_task_id", name="uq_case_usage_case_task"),
+    )
