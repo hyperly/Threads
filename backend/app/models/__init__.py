@@ -5,6 +5,7 @@ from app.models.case import CaseAdmissionAudit, CaseElement, CaseUsageLog, Inser
 from app.models.market import ApiSelfTestLog, MarketPack, MetaAppConfig
 from app.models.memory_engage import DailyFollowerSnapshot, PostComment, PostMemory
 from app.models.publish import ElementFeedback, PublishTask
+from app.models.user import User
 
 __all__ = [
     "Account",
@@ -25,4 +26,5 @@ __all__ = [
     "PostMemory",
     "PublishTask",
     "ReferenceCase",
+    "User",
 ]

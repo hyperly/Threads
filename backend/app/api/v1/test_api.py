@@ -1,10 +1,11 @@
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import rate_limit, require_roles
 from app.models.account import Account
 from app.models.market import ApiSelfTestLog, MetaAppConfig
 from app.models.publish import PublishTask
@@ -69,7 +70,7 @@ def get_meta_app_config(db: Session = Depends(get_db)) -> MetaAppConfigOut:
     return _to_config_out(_get_or_create_config(db))
 
 
-@router.put("/config", response_model=MetaAppConfigOut)
+@router.put("/config", response_model=MetaAppConfigOut, dependencies=[require_roles("admin")])
 def update_meta_app_config(req: MetaAppConfigUpdate, db: Session = Depends(get_db)) -> MetaAppConfigOut:
     """更新 Meta Test API 应用配置（API-1）。"""
     cfg = _get_or_create_config(db)
@@ -84,7 +85,11 @@ def update_meta_app_config(req: MetaAppConfigUpdate, db: Session = Depends(get_d
     return _to_config_out(cfg)
 
 
-@router.post("/selftest", response_model=ApiSelfTestLogOut)
+@router.post(
+    "/selftest",
+    response_model=ApiSelfTestLogOut,
+    dependencies=[rate_limit("test_api_selftest", max_requests=30, window_seconds=60)],
+)
 def run_api_selftest(req: ApiSelfTestRequest, db: Session = Depends(get_db)) -> ApiSelfTestLog:
     """PRD-v5.1 API-5 一键自测：验证 Token / 模拟发布 / 查询剩余发帖额度，每次自测留痕。"""
     acc = db.get(Account, req.account_id)
@@ -169,7 +174,7 @@ def run_api_selftest(req: ApiSelfTestRequest, db: Session = Depends(get_db)) -> 
 @router.get("/logs", response_model=list[ApiSelfTestLogOut])
 def list_selftest_logs(
     account_id: str | None = None,
-    limit: int = 20,
+    limit: int = Query(default=20, ge=1, le=200),
     db: Session = Depends(get_db),
 ) -> list[ApiSelfTestLog]:
     stmt = select(ApiSelfTestLog).order_by(ApiSelfTestLog.created_at.desc())

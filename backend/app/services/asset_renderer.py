@@ -274,9 +274,16 @@ class AssetRenderer:
                 pass
 
         html_source = template_path.read_text(encoding="utf-8")
+        safe_json = (
+            json.dumps(payload, ensure_ascii=False)
+            .replace("</", "<\\/")
+            .replace("<!--", "<\\!--")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        )
         injected = html_source.replace(
             "<script>",
-            f"<script>window.__INITIAL_PAYLOAD__ = {json.dumps(payload, ensure_ascii=False)};\n",
+            f"<script>window.__INITIAL_PAYLOAD__ = {safe_json};\n",
             1,
         )
         html_path = self.output_dir / f"{asset_id}.html"

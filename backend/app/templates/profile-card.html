@@ -93,12 +93,13 @@
   </div>
   <script>
     window.renderApp = function(data) {
+      const hexRe = /^#[0-9a-fA-F]{6}$/;
       const theme = data.theme || {};
-      if (theme.card_bg_color) {
-        document.documentElement.style.setProperty("--card-bg", theme.card_bg_color);
+      if (typeof theme.card_bg_color === "string" && hexRe.test(theme.card_bg_color.trim())) {
+        document.documentElement.style.setProperty("--card-bg", theme.card_bg_color.trim());
       }
-      if (theme.accent_color) {
-        document.documentElement.style.setProperty("--accent-color", theme.accent_color);
+      if (typeof theme.accent_color === "string" && hexRe.test(theme.accent_color.trim())) {
+        document.documentElement.style.setProperty("--accent-color", theme.accent_color.trim());
       }
       document.getElementById("name-age").textContent = `${data.first_name || "Alex"}, ${data.age || 27}`;
       document.getElementById("brand-badge").textContent = data.brand_name || "";

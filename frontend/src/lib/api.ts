@@ -483,6 +483,7 @@ export const REJECTION_CATEGORIES = [
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
       ...(init?.headers ?? {}),
@@ -493,6 +494,92 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     throw await toApiError(res);
   }
   return res.json() as Promise<T>;
+}
+
+// Auth & RBAC Users (SEC-01)
+export type UserRole = "admin" | "reviewer" | "operator";
+
+export interface AuthStatus {
+  auth_enabled: boolean;
+  authenticated: boolean;
+  user_id?: string | null;
+  username: string | null;
+  display_name?: string | null;
+  role?: UserRole | null;
+}
+
+export interface TeamUserItem {
+  id: string;
+  username: string;
+  display_name: string;
+  role: UserRole;
+  is_active: boolean;
+  last_login_at: string | null;
+  created_at: string;
+}
+
+export function fetchAuthStatus(): Promise<AuthStatus> {
+  return apiFetch<AuthStatus>("/api/v1/auth/me");
+}
+
+export function loginAdmin(username: string, password: string): Promise<AuthStatus> {
+  return apiFetch<AuthStatus>("/api/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export function logoutAdmin(): Promise<{ authenticated: boolean }> {
+  return apiFetch<{ authenticated: boolean }>("/api/v1/auth/logout", {
+    method: "POST",
+  });
+}
+
+export function changeOwnPassword(payload: {
+  current_password: string;
+  new_password: string;
+}): Promise<{ updated: boolean }> {
+  return apiFetch<{ updated: boolean }>("/api/v1/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchUsers(): Promise<TeamUserItem[]> {
+  return apiFetch<TeamUserItem[]>("/api/v1/users");
+}
+
+export function createUser(payload: {
+  username: string;
+  display_name: string;
+  role: UserRole;
+  password: string;
+}): Promise<TeamUserItem> {
+  return apiFetch<TeamUserItem>("/api/v1/users", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateUser(
+  userId: string,
+  payload: {
+    display_name?: string;
+    role?: UserRole;
+    is_active?: boolean;
+    new_password?: string;
+  },
+): Promise<TeamUserItem> {
+  return apiFetch<TeamUserItem>(`/api/v1/users/${userId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteUser(userId: string): Promise<{ deleted: boolean; user_id: string }> {
+  return apiFetch<{ deleted: boolean; user_id: string }>(`/api/v1/users/${userId}`, {
+    method: "DELETE",
+  });
 }
 
 // Brands / Personas / Accounts

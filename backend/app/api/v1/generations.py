@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import rate_limit
 from app.models.candidate import Candidate
 from app.schemas.generation import (
     CandidateOut,
@@ -32,7 +33,11 @@ def create_generation_plan(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
-@router.post("/generations/execute", response_model=GenerationExecuteResponse)
+@router.post(
+    "/generations/execute",
+    response_model=GenerationExecuteResponse,
+    dependencies=[rate_limit("generations_execute", max_requests=60, window_seconds=60)],
+)
 def run_generation(
     req: GenerationExecuteRequest,
     db: Session = Depends(get_db),
@@ -57,7 +62,10 @@ def run_generation(
         ) from exc
 
 
-@router.post("/generations/variants")
+@router.post(
+    "/generations/variants",
+    dependencies=[rate_limit("generations_variants", max_requests=30, window_seconds=60)],
+)
 def generate_variants(
     req: GenerationVariantsRequest,
     db: Session = Depends(get_db),

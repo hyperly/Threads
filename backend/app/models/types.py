@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import logging
 
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import JSON, Text
@@ -8,6 +9,7 @@ from sqlalchemy.types import TypeDecorator
 
 from app.core.config import settings
 
+logger = logging.getLogger(__name__)
 _ENC_PREFIX = "enc:v1:"
 
 
@@ -55,4 +57,7 @@ class EncryptedText(TypeDecorator):
         try:
             return _get_fernet().decrypt(cipher.encode("ascii")).decode("utf-8")
         except InvalidToken:
+            logger.warning(
+                "EncryptedText decryption failed (InvalidToken) — check APP_ENCRYPTION_KEY consistency or data integrity."
+            )
             return ""

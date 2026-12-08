@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import ipaddress
 import re
+import socket
 from datetime import date
 from urllib.parse import urlparse
 
@@ -60,6 +62,9 @@ def _normalize_grade(value: str | None) -> str | None:
     return value.strip().replace("–", "-").replace("—", "-")
 
 
+ALLOWED_LIVE_CHECK_HOSTS = {"threads.net", "www.threads.net", "threads.com", "www.threads.com"}
+
+
 def _is_valid_http_url(url: str) -> bool:
     if not url or not url.strip():
         return False
@@ -67,17 +72,50 @@ def _is_valid_http_url(url: str) -> bool:
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
-def _check_url_live(url: str, timeout: float) -> tuple[bool, str]:
+def _validate_safe_external_url(url: str) -> tuple[bool, str]:
+    """SSRF guard: restrict live URL checks to allowed Threads domains and non-private resolved IPs."""
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False, "仅允许合法的 http/https 链接"
+    host = parsed.hostname.lower().rstrip(".")
+    if host not in ALLOWED_LIVE_CHECK_HOSTS:
+        return False, f"安全策略阻断：仅允许检测 Threads 官方域名链接（当前域名：{host}）"
     try:
-        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+        addr_info = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    except OSError:
+        return False, f"域名解析失败：{host}"
+    for entry in addr_info:
+        ip_str = entry[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return False, f"非法目标 IP：{ip_str}"
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            return False, "安全策略阻断：目标域名解析至受限内网或保留 IP"
+    return True, "ok"
+
+
+def _check_url_live(url: str, timeout: float) -> tuple[bool, str]:
+    ok, reason = _validate_safe_external_url(url)
+    if not ok:
+        return False, reason
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
             resp = client.head(url)
             if resp.status_code == 405:
                 resp = client.get(url)
             if resp.status_code < 400:
                 return True, f"HTTP {resp.status_code} 可访问"
             return False, f"HTTP {resp.status_code} 不可访问"
-    except httpx.HTTPError as exc:
-        return False, f"网络请求失败: {exc}"
+    except httpx.HTTPError:
+        return False, "外部链接探测失败或超时"
 
 
 def run_cl1_checks(

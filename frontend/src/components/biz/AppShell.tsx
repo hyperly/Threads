@@ -3,6 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   BarChart3,
@@ -27,11 +28,15 @@ import {
   Tag,
   TrendingUp,
   UserCheck,
+  UserCog,
   Users,
   X,
   type LucideIcon,
 } from "lucide-react";
+import { AuthGate } from "@/components/biz/AuthGate";
 import { EnvModeBadge } from "@/components/biz/EnvModeBadge";
+import { UserMenu } from "@/components/biz/UserMenu";
+import { fetchAuthStatus } from "@/lib/api";
 import { useLocale } from "@/lib/i18n/locale";
 import { useTheme } from "@/lib/theme/theme";
 import { cn } from "@/lib/utils";
@@ -95,6 +100,7 @@ export const NAV_GROUPS: NavGroup[] = [
     titleEn: "Settings",
     items: [
       { href: "/settings/accounts", label: "Threads 账号", labelEn: "Accounts", desc: "账号授权令牌、时区与默认发布窗口", descEn: "OAuth tokens, timezones & windows", icon: UserCheck, keywords: ["accounts", "账号", "token"] },
+      { href: "/settings/members", label: "成员与权限", labelEn: "Members & Roles", desc: "团队成员账号、RBAC 角色分配与启停", descEn: "Team members, RBAC roles & passwords", icon: UserCog, keywords: ["members", "users", "rbac", "成员", "权限"] },
       { href: "/settings/integrations", label: "集成与诊断", labelEn: "Integrations", desc: "Meta 应用凭据、保活诊断与审计日志", descEn: "Meta credentials & diagnostics", icon: Plug, keywords: ["test-api", "meta", "诊断", "集成"] },
     ],
   },
@@ -114,6 +120,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const { locale, toggleLocale, t } = useLocale();
   const { resolvedTheme, toggleTheme } = useTheme();
+  const { data: auth } = useQuery({
+    queryKey: ["auth-status"],
+    queryFn: () => fetchAuthStatus(),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const isAdmin = !auth?.auth_enabled || auth?.role === "admin";
+  const visibleGroups = React.useMemo(
+    () => (isAdmin ? NAV_GROUPS : NAV_GROUPS.filter((g) => g.title !== "设置")),
+    [isAdmin],
+  );
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [searchOpen, setSearchOpen] = React.useState(false);
@@ -160,7 +177,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const renderNavList = (isCollapsed: boolean) => (
     <nav aria-label={t("主导航", "Main navigation")} className="flex-1 space-y-5 overflow-y-auto px-2.5 py-4">
-      {NAV_GROUPS.map((group) => (
+      {visibleGroups.map((group) => (
         <div key={group.title}>
           {!isCollapsed && (
             <div className="mb-1.5 px-2.5 text-xs font-semibold tracking-wide text-slate-400">
@@ -201,6 +218,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
+      <AuthGate />
       {/* Desktop Sidebar */}
       <aside
         className={cn(
@@ -341,6 +359,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
 
             <EnvModeBadge />
+            <UserMenu />
           </div>
         </header>
 

@@ -1,3 +1,4 @@
+import logging
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -7,6 +8,9 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.security import rate_limit
+
+logger = logging.getLogger(__name__)
 from app.models.account import Account
 from app.models.candidate import Candidate
 from app.models.case import CaseAdmissionAudit, CaseElement, CaseUsageLog, InsertionLanguageSample, ReferenceCase
@@ -289,11 +293,11 @@ class CaseUpdateRequest(BaseModel):
 
 class CaseBatchImportRequest(BaseModel):
     filename: str = Field(..., min_length=3, max_length=255)
-    content_base64: str = Field(..., min_length=4)
-    operator: str = "web-console"
+    content_base64: str = Field(..., min_length=4, max_length=10_500_000)
+    operator: str = Field(default="web-console", max_length=64)
 
 
-@router.post("/import")
+@router.post("/import", dependencies=[rate_limit("cases_import", max_requests=20, window_seconds=60)])
 def batch_import_cases(
     req: CaseBatchImportRequest,
     db: Session = Depends(get_db),
@@ -309,9 +313,10 @@ def batch_import_cases(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     except Exception as exc:
+        logger.exception("Batch case import failed for file '%s'", req.filename)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"文件解析或导入失败：{exc}",
+            detail="文件解析或导入失败，请检查文件格式与编码后重试",
         ) from exc
 
 

@@ -24,6 +24,34 @@ NS = {
     "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
 }
 
+MAX_IMPORT_RAW_BYTES = 8 * 1024 * 1024  # 8 MB max decoded upload size
+MAX_IMPORT_ROWS = 1000
+MAX_XLSX_ENTRIES = 100
+MAX_XLSX_SINGLE_ENTRY_BYTES = 5 * 1024 * 1024  # 5 MB per XML entry
+MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES = 20 * 1024 * 1024  # 20 MB total decompressed (Zip-bomb guard)
+
+
+def _safe_xml_fromstring(data: bytes) -> ET.Element:
+    """Reject DTD / ENTITY declarations before parsing XML."""
+    head = data[:4096].upper()
+    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+        raise ValueError("安全策略阻断：不允许包含 DTD/ENTITY 声明的 XML 文件")
+    return ET.fromstring(data)
+
+
+def _validate_zip_member_path(name: str) -> str:
+    norm = name.replace("\\", "/").lstrip("/")
+    if not norm or ".." in norm.split("/"):
+        raise ValueError(f"安全策略阻断：压缩包包含非法路径 '{name}'")
+    return norm
+
+
+def sanitize_csv_cell(value: str) -> str:
+    """Neutralize spreadsheet formula injection when exporting CSV cells."""
+    if value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{value}"
+    return value
+
 CANONICAL_FORMS = {
     "短故事": "短故事",
     "short-story": "短故事",
@@ -153,14 +181,26 @@ def _parse_constraints(raw: Any) -> list[str]:
 
 def _read_xlsx_first_table(content: bytes) -> list[dict[str, str]]:
     with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_XLSX_ENTRIES:
+            raise ValueError(f"安全策略阻断：XLSX 压缩包条目数超出上限 ({MAX_XLSX_ENTRIES})")
+        total_uncompressed = 0
+        for info in infos:
+            _validate_zip_member_path(info.filename)
+            if info.file_size > MAX_XLSX_SINGLE_ENTRY_BYTES:
+                raise ValueError("安全策略阻断：XLSX 单文件解压体积超出安全上限 (5MB)")
+            total_uncompressed += info.file_size
+            if total_uncompressed > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES:
+                raise ValueError("安全策略阻断：XLSX 总解压体积超出安全上限 (20MB)，疑似压缩炸弹")
+
         shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in zf.namelist():
-            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            ss_root = _safe_xml_fromstring(zf.read("xl/sharedStrings.xml"))
             for si in ss_root.findall("a:si", NS):
                 shared_strings.append("".join(t.text or "" for t in si.findall(".//a:t", NS)))
 
-        wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
-        rels_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+        wb_root = _safe_xml_fromstring(zf.read("xl/workbook.xml"))
+        rels_root = _safe_xml_fromstring(zf.read("xl/_rels/workbook.xml.rels"))
         rel_map = {rel.attrib["Id"]: rel.attrib["Target"] for rel in rels_root}
 
         def col_to_idx(col_ref: str) -> int:
@@ -173,10 +213,10 @@ def _read_xlsx_first_table(content: bytes) -> list[dict[str, str]]:
         best_rows: list[list[str]] = []
         for sh in wb_root.findall(".//a:sheets/a:sheet", NS):
             rid = sh.attrib["{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"]
-            target = rel_map[rid]
+            target = _validate_zip_member_path(rel_map[rid])
             if not target.startswith("xl/"):
-                target = "xl/" + target.lstrip("/")
-            ws_root = ET.fromstring(zf.read(target))
+                target = _validate_zip_member_path("xl/" + target.lstrip("/"))
+            ws_root = _safe_xml_fromstring(zf.read(target))
             rows_out: list[list[str]] = []
             for row_el in ws_root.findall(".//a:sheetData/a:row", NS):
                 row_dict: dict[int, str] = {}
@@ -270,7 +310,9 @@ def import_cases_from_file(
 ) -> dict[str, Any]:
     """Parse uploaded .xlsx / .csv / .json file and upsert ReferenceCase + CaseElement records."""
 
-    raw_bytes = base64.b64decode(content_base64)
+    raw_bytes = base64.b64decode(content_base64, validate=True)
+    if len(raw_bytes) > MAX_IMPORT_RAW_BYTES:
+        raise ValueError(f"上传文件体积超出上限（最大允许 {MAX_IMPORT_RAW_BYTES // (1024 * 1024)}MB）")
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
     if ext == "xlsx":
@@ -287,6 +329,9 @@ def import_cases_from_file(
             raise ValueError("JSON 文件需为案例数组 `[...]` 或 `{ \"cases\": [...] }`")
     else:
         raise ValueError(f"不支持的文件格式 '.{ext}'，请上传 .xlsx、.csv 或 .json 文件")
+
+    if len(records) > MAX_IMPORT_ROWS:
+        raise ValueError(f"单次批量导入行数超出上限（最多允许 {MAX_IMPORT_ROWS} 行，当前 {len(records)} 行）")
 
     created = 0
     updated = 0

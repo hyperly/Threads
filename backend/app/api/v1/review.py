@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import require_roles
 from app.schemas.generation import CandidateOut
 from app.schemas.review import (
     ApproveCandidateRequest,
@@ -32,7 +33,7 @@ def get_review_deck(candidate_id: str, db: Session = Depends(get_db)) -> ReviewD
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
-@router.post("/{candidate_id}/approve")
+@router.post("/{candidate_id}/approve", dependencies=[require_roles("admin", "reviewer")])
 def approve_candidate_endpoint(
     candidate_id: str,
     req: ApproveCandidateRequest,
@@ -53,7 +54,7 @@ def approve_candidate_endpoint(
     }
 
 
-@router.post("/{candidate_id}/reject")
+@router.post("/{candidate_id}/reject", dependencies=[require_roles("admin", "reviewer")])
 def reject_candidate_endpoint(
     candidate_id: str,
     req: RejectCandidateRequest,

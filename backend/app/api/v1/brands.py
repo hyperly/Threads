@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import require_roles
 from app.models.account import Account, DEFAULT_SCHEDULE_CONFIG, Persona
 from app.models.brand import Brand, BrandVersion
 from app.models.candidate import Candidate
@@ -195,7 +196,7 @@ def get_brand(brand_id: str, db: Session = Depends(get_db)) -> Brand:
     return brand
 
 
-@router.post("/brands", response_model=BrandOut, status_code=status.HTTP_201_CREATED)
+@router.post("/brands", response_model=BrandOut, status_code=status.HTTP_201_CREATED, dependencies=[require_roles("admin")])
 def create_brand(req: BrandCreate, db: Session = Depends(get_db)) -> Brand:
     """PRD-v5.1 BRAND-1: 新建品牌包（换品牌不改代码），自动记录 v1 版本快照。"""
     bid = req.brand_id.strip()
@@ -223,7 +224,7 @@ def create_brand(req: BrandCreate, db: Session = Depends(get_db)) -> Brand:
     return brand
 
 
-@router.patch("/brands/{brand_id}", response_model=BrandOut)
+@router.patch("/brands/{brand_id}", response_model=BrandOut, dependencies=[require_roles("admin")])
 def update_brand(brand_id: str, req: BrandUpdate, db: Session = Depends(get_db)) -> Brand:
     """PRD-v5.1 BRAND-4: 编辑品牌包并生成新版本快照。"""
     brand = db.get(Brand, brand_id)
@@ -264,7 +265,7 @@ def list_brand_versions(brand_id: str, db: Session = Depends(get_db)) -> list[Br
     return list(db.scalars(stmt).all())
 
 
-@router.post("/brands/{brand_id}/rollback/{target_version}", response_model=BrandOut)
+@router.post("/brands/{brand_id}/rollback/{target_version}", response_model=BrandOut, dependencies=[require_roles("admin")])
 def rollback_brand_version(brand_id: str, target_version: int, db: Session = Depends(get_db)) -> Brand:
     """PRD-v5.1 BRAND-4: 回退品牌包到指定历史版本并生成新版本号。"""
     brand = db.get(Brand, brand_id)
@@ -314,7 +315,7 @@ def get_market_pack(market_id: str, db: Session = Depends(get_db)) -> MarketPack
     return mp
 
 
-@router.put("/markets/{market_id}", response_model=MarketPackOut)
+@router.put("/markets/{market_id}", response_model=MarketPackOut, dependencies=[require_roles("admin")])
 def upsert_market_pack(market_id: str, req: MarketPackUpsert, db: Session = Depends(get_db)) -> MarketPack:
     mid = market_id.strip().upper()
     mp = db.get(MarketPack, mid)
@@ -331,7 +332,7 @@ def upsert_market_pack(market_id: str, req: MarketPackUpsert, db: Session = Depe
     return mp
 
 
-@router.delete("/markets/{market_id}", status_code=status.HTTP_200_OK)
+@router.delete("/markets/{market_id}", status_code=status.HTTP_200_OK, dependencies=[require_roles("admin")])
 def delete_market_pack(market_id: str, db: Session = Depends(get_db)) -> dict:
     """删除市场包；若有品牌包正在绑定该市场，则拒绝删除以防运行期引用失效。"""
     mid = market_id.strip().upper()
@@ -477,7 +478,7 @@ def list_accounts(
     return [_to_account_out(acc) for acc in db.scalars(stmt).all()]
 
 
-@router.post("/accounts", response_model=AccountOut, status_code=status.HTTP_201_CREATED)
+@router.post("/accounts", response_model=AccountOut, status_code=status.HTTP_201_CREATED, dependencies=[require_roles("admin")])
 def create_account(req: AccountCreate, db: Session = Depends(get_db)) -> AccountOut:
     """新增 Threads 发布账号（Token 必填，默认保存前校验 Token 连通性）。"""
     normalized_handle = req.handle.strip()
@@ -524,7 +525,7 @@ def create_account(req: AccountCreate, db: Session = Depends(get_db)) -> Account
     return _to_account_out(acc)
 
 
-@router.patch("/accounts/{account_id}", response_model=AccountOut)
+@router.patch("/accounts/{account_id}", response_model=AccountOut, dependencies=[require_roles("admin")])
 def update_account(account_id: str, req: AccountUpdate, db: Session = Depends(get_db)) -> AccountOut:
     """修改账号显示名、状态或更换 Threads OAuth Token。"""
     acc = db.get(Account, account_id)
@@ -638,7 +639,7 @@ def refresh_single_account_token(account_id: str, db: Session = Depends(get_db))
     return _to_account_out(acc)
 
 
-@router.delete("/accounts/{account_id}", status_code=status.HTTP_200_OK)
+@router.delete("/accounts/{account_id}", status_code=status.HTTP_200_OK, dependencies=[require_roles("admin")])
 def delete_account(account_id: str, db: Session = Depends(get_db)) -> dict:
     """删除账号；若存在历史发布任务或候选记录，默认阻断删除并提示改为停用 (SUSPENDED)。"""
     acc = db.get(Account, account_id)

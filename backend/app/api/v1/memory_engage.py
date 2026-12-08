@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import require_roles
 from app.models.account import Account
 from app.models.candidate import Candidate
 from app.models.memory_engage import PostComment, PostMemory
@@ -286,7 +287,7 @@ def draft_reply_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
-@router.post("/engage/comments/{comment_id}/approve-reply", response_model=PostCommentOut)
+@router.post("/engage/comments/{comment_id}/approve-reply", response_model=PostCommentOut, dependencies=[require_roles("admin", "reviewer")])
 def approve_reply_endpoint(
     comment_id: str,
     req: ReplyApproveRequest,
@@ -309,7 +310,7 @@ def approve_reply_endpoint(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
-@router.post("/engage/posts/{publish_task_id}/delete", response_model=DeletePostResponse)
+@router.post("/engage/posts/{publish_task_id}/delete", response_model=DeletePostResponse, dependencies=[require_roles("admin", "reviewer")])
 def delete_post_endpoint(
     publish_task_id: str,
     req: DeletePostRequest,
