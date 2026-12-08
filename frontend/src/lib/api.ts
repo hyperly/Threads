@@ -511,8 +511,8 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return unwrapOpenApi<T>(result);
 }
 
-// Auth & RBAC Users (SEC-01)
-export type UserRole = "admin" | "reviewer" | "operator";
+// Auth & RBAC Users (SEC-01 & SaaS Multi-Tenant RBAC)
+export type UserRole = "owner" | "admin" | "reviewer" | "editor" | "operator";
 
 export interface AuthStatus {
   auth_enabled: boolean;
@@ -521,6 +521,8 @@ export interface AuthStatus {
   username: string | null;
   display_name?: string | null;
   role?: UserRole | null;
+  tenant_id?: string | null;
+  workspace_id?: string | null;
 }
 
 export interface TeamUserItem {
@@ -1628,7 +1630,7 @@ export interface BillingDailyUsagePoint {
 }
 
 export interface BillingPlanTier {
-  plan_key: "starter" | "pro" | "enterprise";
+  plan_key: "trial" | "starter" | "pro" | "business" | "enterprise" | string;
   name: string;
   tagline: string;
   monthly_price_usd: number;
@@ -1643,7 +1645,7 @@ export interface BillingPlanTier {
 export interface BillingSummaryResponse {
   subscription: {
     id: string;
-    plan_key: "starter" | "pro" | "enterprise";
+    plan_key: "trial" | "starter" | "pro" | "business" | "enterprise" | string;
     plan_name: string;
     billing_cycle: "monthly" | "yearly";
     status: string;
@@ -1676,7 +1678,7 @@ export async function fetchBillingSummary(): Promise<BillingSummaryResponse> {
 }
 
 export async function updateBillingSubscription(payload: {
-  plan_key?: "starter" | "pro" | "enterprise";
+  plan_key?: "trial" | "starter" | "pro" | "business" | "enterprise" | string;
   billing_cycle?: "monthly" | "yearly";
   enforce_hard_limits?: boolean;
   billing_email?: string;
@@ -1686,9 +1688,701 @@ export async function updateBillingSubscription(payload: {
   custom_members_limit?: number | null;
   clear_custom_overrides?: boolean;
 }): Promise<BillingSummaryResponse> {
-  return unwrapOpenApi<BillingSummaryResponse>(
-    await apiClient.PUT("/api/v1/billing/subscription", {
-      body: { ...payload, clear_custom_overrides: payload.clear_custom_overrides ?? false },
+  return apiFetch<BillingSummaryResponse>("/api/v1/billing/subscription", {
+    method: "PUT",
+    body: JSON.stringify({ ...payload, clear_custom_overrides: payload.clear_custom_overrides ?? false }),
+  });
+}
+
+export function fetchBillingCommercialTiers(): Promise<{ tiers: BillingPlanTier[] }> {
+  return apiFetch<{ tiers: BillingPlanTier[] }>("/api/v1/billing/tiers");
+}
+
+export interface StripeCheckoutResponse {
+  mode: "dry_run" | "live" | "live_ready" | string;
+  session_id?: string | null;
+  checkout_url: string;
+  plan_key: string;
+  billing_cycle: "monthly" | "yearly";
+  tenant_id: string;
+  workspace_id: string;
+}
+
+export function createBillingCheckoutSession(payload: {
+  plan_key: "pro" | "business" | "enterprise";
+  billing_cycle: "monthly" | "yearly";
+}): Promise<StripeCheckoutResponse> {
+  return apiFetch<StripeCheckoutResponse>("/api/v1/billing/checkout-session", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface StripePortalResponse {
+  mode: "dry_run" | "live" | string;
+  portal_url: string;
+  customer_id: string | null;
+}
+
+export function createBillingPortalSession(payload?: {
+  customer_id?: string;
+  return_url?: string;
+}): Promise<StripePortalResponse> {
+  return apiFetch<StripePortalResponse>("/api/v1/billing/portal-session", {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+// --- Phase 2 Immutable Append-Only Audit Events & SIEM CSV Export ---
+export interface StructuredAuditEvent {
+  id: string;
+  actor_user_id: string | null;
+  actor_username: string;
+  actor_type: string;
+  action: string;
+  resource_type: string;
+  resource_id: string;
+  status: string;
+  summary: string;
+  before_data: Record<string, unknown> | null;
+  after_data: Record<string, unknown> | null;
+  ip_address: string | null;
+  user_agent: string | null;
+  request_id: string | null;
+  created_at: string;
+}
+
+export function fetchStructuredAuditEvents(params?: {
+  action?: string;
+  resource_type?: string;
+  actor?: string;
+  offset?: number;
+  limit?: number;
+}): Promise<StructuredAuditEvent[]> {
+  const qs = new URLSearchParams();
+  if (params?.action) qs.set("action", params.action);
+  if (params?.resource_type) qs.set("resource_type", params.resource_type);
+  if (params?.actor) qs.set("actor", params.actor);
+  if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiFetch<StructuredAuditEvent[]>(`/api/v1/audit/events${suffix}`);
+}
+
+export async function downloadAuditEventsCsv(limit = 500): Promise<string> {
+  const headers: Record<string, string> = {};
+  if (typeof window !== "undefined") {
+    const activeWs = sessionStorage.getItem("threads_active_workspace_id");
+    if (activeWs) headers["X-Workspace-Id"] = activeWs;
+  }
+  const res = await fetch(`${API_BASE}/api/v1/audit/events/export?limit=${limit}`, {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+    headers,
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return res.text();
+}
+
+// --- Phase 3 Async Generation Jobs Queue (202 + Idempotency-Key + SSE) ---
+export interface AsyncGenerationJob {
+  id: string;
+  job_type: "generation" | "generation_variants" | string;
+  status: "QUEUED" | "RUNNING" | "RETRY_WAIT" | "SUCCEEDED" | "FAILED" | "CANCELED" | string;
+  stage: string;
+  progress: number;
+  idempotency_key: string | null;
+  result: Record<string, unknown> | null;
+  error_message: string | null;
+  attempts: number;
+  max_attempts: number;
+  quota_reserved: number;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+}
+
+export function enqueueGenerationJob(
+  payload: {
+    mode: "single" | "variants";
+    plan_request?: Record<string, unknown>;
+    plan?: GenerationPlan;
+    render_asset?: boolean;
+    persist?: boolean;
+    variants_request?: Record<string, unknown>;
+    dispatch_background?: boolean;
+  },
+  idempotencyKey?: string,
+): Promise<AsyncGenerationJob> {
+  const headers: Record<string, string> = {};
+  if (idempotencyKey) {
+    headers["Idempotency-Key"] = idempotencyKey;
+  }
+  return apiFetch<AsyncGenerationJob>("/api/v1/generation-jobs", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      dispatch_background: true,
+      render_asset: true,
+      persist: true,
+      ...payload,
     }),
+  });
+}
+
+export function fetchGenerationJob(jobId: string): Promise<AsyncGenerationJob> {
+  return apiFetch<AsyncGenerationJob>(`/api/v1/generation-jobs/${jobId}`);
+}
+
+export function fetchGenerationJobs(limit = 15): Promise<AsyncGenerationJob[]> {
+  return apiFetch<AsyncGenerationJob[]>(`/api/v1/generation-jobs?limit=${limit}`);
+}
+
+// ============================================================================
+// SaaS Phase 1-5 Companion APIs
+// ============================================================================
+
+// --- Self-Register, Invite Acceptance, Permissions & Onboarding ---
+export interface SelfRegisterPayload {
+  username: string;
+  display_name: string;
+  password: string;
+  organization_name: string;
+  brand_name: string;
+  market?: string;
+  billing_email?: string;
+}
+
+export interface SelfRegisterResponse {
+  authenticated: boolean;
+  user_id: string;
+  username: string;
+  role: UserRole;
+  tenant_id: string;
+  workspace_id: string;
+  brand_id: string;
+  brand_slug: string;
+  plan_key: string;
+}
+
+export function selfRegisterTenant(payload: SelfRegisterPayload): Promise<SelfRegisterResponse> {
+  return apiFetch<SelfRegisterResponse>("/api/v1/auth/register", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface AcceptInvitationPayload {
+  token: string;
+  username: string;
+  display_name: string;
+  password: string;
+}
+
+export function acceptWorkspaceInvitation(payload: AcceptInvitationPayload): Promise<AuthStatus> {
+  return apiFetch<AuthStatus>("/api/v1/auth/invitations/accept", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function logoutAllSessions(): Promise<{ revoked_count: number; authenticated: boolean }> {
+  return apiFetch<{ revoked_count: number; authenticated: boolean }>("/api/v1/auth/logout-all", {
+    method: "POST",
+  });
+}
+
+export interface MyPermissionsResponse {
+  user_id: string;
+  username: string;
+  role: UserRole;
+  tenant_id: string;
+  workspace_id: string;
+  permissions: string[];
+}
+
+export function fetchMyPermissions(): Promise<MyPermissionsResponse> {
+  return apiFetch<MyPermissionsResponse>("/api/v1/auth/me/permissions");
+}
+
+export interface OnboardingStepItem {
+  key: "brand_ready" | "persona_ready" | "account_connected" | "first_post_published";
+  label: string;
+  done: boolean;
+}
+
+export interface OnboardingStatusResponse {
+  tenant_id: string;
+  workspace_id: string;
+  brand_ready: boolean;
+  persona_ready: boolean;
+  account_connected: boolean;
+  first_post_published: boolean;
+  completed_steps: number;
+  total_steps: number;
+  next_step: string;
+  steps: OnboardingStepItem[];
+}
+
+export function fetchOnboardingStatus(): Promise<OnboardingStatusResponse> {
+  return apiFetch<OnboardingStatusResponse>("/api/v1/onboarding/status");
+}
+
+// --- Multi-Workspace & Organization Governance ---
+export interface WorkspaceItem {
+  id: string;
+  tenant_id: string;
+  name: string;
+  slug: string;
+  status: string;
+  role: UserRole;
+  is_current: boolean;
+}
+
+export function fetchWorkspaces(): Promise<WorkspaceItem[]> {
+  return apiFetch<WorkspaceItem[]>("/api/v1/workspaces");
+}
+
+export function createWorkspace(payload: { name: string; slug: string }): Promise<WorkspaceItem> {
+  return apiFetch<WorkspaceItem>("/api/v1/workspaces", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function switchWorkspace(workspaceId: string): Promise<WorkspaceItem> {
+  return apiFetch<WorkspaceItem>(`/api/v1/workspaces/${workspaceId}/switch`, {
+    method: "POST",
+  });
+}
+
+export interface OrganizationProfile {
+  id: string;
+  name: string;
+  slug: string;
+  status: string;
+  dry_run_mode: boolean;
+  require_four_eyes: boolean;
+  require_four_eyes_pr: boolean;
+  created_at: string;
+}
+
+export function fetchOrganization(): Promise<OrganizationProfile> {
+  return apiFetch<OrganizationProfile>("/api/v1/organization");
+}
+
+export function updateOrganization(payload: {
+  name?: string;
+  dry_run_mode?: boolean;
+  require_four_eyes?: boolean;
+  require_four_eyes_pr?: boolean;
+}): Promise<OrganizationProfile> {
+  return apiFetch<OrganizationProfile>("/api/v1/organization", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function exportOrganizationData(): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>("/api/v1/organization/data-export");
+}
+
+export function deleteOrganization(): Promise<{
+  deleted: boolean;
+  organization_id: string;
+  disconnected_accounts: number;
+  revoked_api_keys: number;
+  revoked_sessions: number;
+}> {
+  return apiFetch("/api/v1/organization", { method: "DELETE" });
+}
+
+// --- Workspace API Keys ---
+export interface WorkspaceApiKeyItem {
+  id: string;
+  name: string;
+  key_prefix: string;
+  role: string;
+  scopes: string[];
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface WorkspaceApiKeyCreated extends WorkspaceApiKeyItem {
+  raw_key: string;
+}
+
+export function fetchApiKeys(): Promise<WorkspaceApiKeyItem[]> {
+  return apiFetch<WorkspaceApiKeyItem[]>("/api/v1/api-keys");
+}
+
+export function createApiKey(payload: {
+  name: string;
+  role: "admin" | "reviewer" | "editor" | "operator";
+  scopes?: string[];
+  expires_in_days?: number | null;
+}): Promise<WorkspaceApiKeyCreated> {
+  return apiFetch<WorkspaceApiKeyCreated>("/api/v1/api-keys", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function revokeApiKey(keyId: string): Promise<{ revoked: boolean; id: string }> {
+  return apiFetch<{ revoked: boolean; id: string }>(`/api/v1/api-keys/${keyId}`, {
+    method: "DELETE",
+  });
+}
+
+// --- Team Invitations ---
+export interface WorkspaceInvitationItem {
+  id: string;
+  email: string;
+  role: string;
+  expires_at: string;
+  accepted_at: string | null;
+  created_at: string;
+}
+
+export interface WorkspaceInvitationCreated extends WorkspaceInvitationItem {
+  invite_token: string;
+  invite_url?: string;
+  email_sent?: boolean;
+  email_provider?: string;
+  email_detail?: string;
+}
+
+export function fetchInvitations(): Promise<WorkspaceInvitationItem[]> {
+  return apiFetch<WorkspaceInvitationItem[]>("/api/v1/workspaces/invitations");
+}
+
+export function createInvitation(payload: {
+  email: string;
+  role: "owner" | "admin" | "operator" | "reviewer" | "editor";
+  expires_in_hours?: number;
+}): Promise<WorkspaceInvitationCreated> {
+  return apiFetch<WorkspaceInvitationCreated>("/api/v1/workspaces/invitations", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+// --- Support Access Grants (24h Time-Limited Platform Support) ---
+export interface SupportGrantItem {
+  id: string;
+  granted_by_username: string;
+  support_staff_email: string;
+  reason: string;
+  expires_at: string;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export function fetchSupportGrants(): Promise<SupportGrantItem[]> {
+  return apiFetch<SupportGrantItem[]>("/api/v1/organization/support-grants");
+}
+
+export function createSupportGrant(payload: {
+  support_staff_email: string;
+  reason: string;
+  duration_hours?: number;
+}): Promise<SupportGrantItem> {
+  return apiFetch<SupportGrantItem>("/api/v1/organization/support-grants", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function revokeSupportGrant(grantId: string): Promise<{ revoked: boolean; id: string }> {
+  return apiFetch<{ revoked: boolean; id: string }>(`/api/v1/organization/support-grants/${grantId}`, {
+    method: "DELETE",
+  });
+}
+
+// --- LLM Gateway, BYOK, Metering & Prompt Template Versioning ---
+export type LlmProviderKey = "deepseek" | "openai" | "anthropic" | "azure" | "mock";
+
+export interface LlmProviderMeta {
+  model: string;
+  base_url: string;
+  region: string;
+  input_per_1m_usd: number;
+  output_per_1m_usd: number;
+}
+
+export interface LlmGatewayConfig {
+  provider: LlmProviderKey;
+  model: string;
+  base_url: string;
+  fallback_provider: LlmProviderKey | null;
+  fallback_model: string | null;
+  use_byok: boolean;
+  byok_key_configured: boolean;
+  daily_token_limit: number | null;
+  monthly_budget_usd: number | null;
+  available_providers: Record<string, LlmProviderMeta>;
+}
+
+export interface LlmGatewayConfigUpdatePayload {
+  provider: LlmProviderKey;
+  model: string;
+  base_url?: string;
+  fallback_provider?: LlmProviderKey | null;
+  fallback_model?: string | null;
+  use_byok: boolean;
+  byok_api_key?: string | null;
+  daily_token_limit?: number | null;
+  monthly_budget_usd?: number | null;
+}
+
+export interface LlmUsageSummary {
+  window_days: number;
+  total_requests: number;
+  total_tokens: number;
+  total_cost_usd: number;
+  byok_requests: number;
+  breakdown: Array<{
+    provider: string;
+    model: string;
+    requests: number;
+    tokens: number;
+    cost_usd: number;
+  }>;
+}
+
+export interface PromptTemplateItem {
+  id: string;
+  tenant_id: string | null;
+  key: string;
+  version: number;
+  body: string;
+  description: string;
+  is_active: boolean;
+  created_by: string;
+  created_at: string;
+}
+
+export function fetchLlmGatewayConfig(): Promise<LlmGatewayConfig> {
+  return apiFetch<LlmGatewayConfig>("/api/v1/llm-gateway/config");
+}
+
+export function updateLlmGatewayConfig(payload: LlmGatewayConfigUpdatePayload): Promise<LlmGatewayConfig> {
+  return apiFetch<LlmGatewayConfig>("/api/v1/llm-gateway/config", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchLlmUsage(days = 30): Promise<LlmUsageSummary> {
+  return apiFetch<LlmUsageSummary>(`/api/v1/llm-gateway/usage?days=${days}`);
+}
+
+export function fetchPromptTemplates(key?: string): Promise<PromptTemplateItem[]> {
+  const qs = key ? `?key=${encodeURIComponent(key)}` : "";
+  return apiFetch<PromptTemplateItem[]>(`/api/v1/prompt-templates${qs}`);
+}
+
+export function createPromptTemplate(payload: {
+  key: string;
+  body: string;
+  description?: string;
+  is_active?: boolean;
+}): Promise<PromptTemplateItem> {
+  return apiFetch<PromptTemplateItem>("/api/v1/prompt-templates", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+// --- Enterprise BYO Meta App ---
+export interface TenantMetaAppConfig {
+  configured: boolean;
+  app_name: string;
+  threads_app_id: string;
+  secret_configured: boolean;
+  redirect_uri: string;
+  required_scopes?: string[];
+  is_active: boolean;
+}
+
+export function fetchTenantMetaApp(): Promise<TenantMetaAppConfig> {
+  return apiFetch<TenantMetaAppConfig>("/api/v1/oauth/threads/tenant-app");
+}
+
+export function updateTenantMetaApp(payload: {
+  app_name: string;
+  threads_app_id: string;
+  threads_app_secret?: string | null;
+  redirect_uri: string;
+  required_scopes?: string[];
+  is_active?: boolean;
+}): Promise<TenantMetaAppConfig> {
+  return apiFetch<TenantMetaAppConfig>("/api/v1/oauth/threads/tenant-app", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+// --- Platform Operations Console (Isolated Admin Auth) ---
+export interface PlatformAdminCreds {
+  adminKey: string;
+  staffEmail: string;
+}
+
+function platformHeaders(creds: PlatformAdminCreds): Record<string, string> {
+  return {
+    "X-Platform-Admin-Key": creds.adminKey,
+    "X-Platform-Staff-Email": creds.staffEmail || "platform-admin@internal",
+  };
+}
+
+export interface PlatformKillSwitchState {
+  enabled: boolean;
+  reason: string;
+  updated_by?: string;
+  updated_at?: string | null;
+}
+
+export interface PlatformOverviewResponse {
+  organizations_count: number;
+  workspaces_count: number;
+  connected_accounts_count: number;
+  jobs_by_status: Record<string, number>;
+  outbox_pending_count: number;
+  total_llm_tokens: number;
+  total_llm_cost_usd: number;
+  kill_switch: PlatformKillSwitchState;
+  feature_flags: Record<string, boolean>;
+}
+
+export interface PlatformTenantMetadata {
+  id: string;
+  name: string;
+  slug: string;
+  status: "ACTIVE" | "SUSPENDED" | "DELETED" | string;
+  dry_run_mode: boolean;
+  workspaces_count: number;
+  accounts_count: number;
+  plan_key: string;
+  subscription_status: string;
+  created_at: string | null;
+}
+
+export interface PlatformJobsHealthResponse {
+  counts: Record<string, number>;
+  recent_failed: Array<{
+    id: string;
+    tenant_id: string;
+    workspace_id: string;
+    job_type: string;
+    attempts: number;
+    error_message: string | null;
+    updated_at: string | null;
+  }>;
+}
+
+export interface PlatformSupportAccessVerifyResponse {
+  granted: boolean;
+  grant_id: string;
+  tenant_id: string;
+  workspace_id: string;
+  expires_at: string;
+  impersonation_banner: string;
+}
+
+export function fetchPlatformOverview(creds: PlatformAdminCreds): Promise<PlatformOverviewResponse> {
+  return apiFetch<PlatformOverviewResponse>("/api/v1/platform/overview", {
+    headers: platformHeaders(creds),
+  });
+}
+
+export function fetchPlatformTenants(creds: PlatformAdminCreds): Promise<PlatformTenantMetadata[]> {
+  return apiFetch<PlatformTenantMetadata[]>("/api/v1/platform/tenants", {
+    headers: platformHeaders(creds),
+  });
+}
+
+export function updatePlatformTenantStatus(
+  creds: PlatformAdminCreds,
+  tenantId: string,
+  payload: { status: "ACTIVE" | "SUSPENDED"; reason?: string },
+): Promise<{ tenant_id: string; status: string; reason: string }> {
+  return apiFetch(`/api/v1/platform/tenants/${tenantId}/status`, {
+    method: "PATCH",
+    headers: platformHeaders(creds),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updatePlatformKillSwitch(
+  creds: PlatformAdminCreds,
+  payload: { enabled: boolean; reason?: string },
+): Promise<PlatformKillSwitchState> {
+  return apiFetch<PlatformKillSwitchState>("/api/v1/platform/kill-switch", {
+    method: "PUT",
+    headers: platformHeaders(creds),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updatePlatformFeatureFlags(
+  creds: PlatformAdminCreds,
+  flags: Record<string, boolean>,
+): Promise<{ flags: Record<string, boolean> }> {
+  return apiFetch<{ flags: Record<string, boolean> }>("/api/v1/platform/feature-flags", {
+    method: "PUT",
+    headers: platformHeaders(creds),
+    body: JSON.stringify({ flags }),
+  });
+}
+
+export function fetchPlatformJobsHealth(
+  creds: PlatformAdminCreds,
+  limit = 20,
+): Promise<PlatformJobsHealthResponse> {
+  return apiFetch<PlatformJobsHealthResponse>(`/api/v1/platform/jobs/health?limit=${limit}`, {
+    headers: platformHeaders(creds),
+  });
+}
+
+export function retryPlatformJob(
+  creds: PlatformAdminCreds,
+  jobId: string,
+): Promise<{ retried: boolean; job_id: string; status: string }> {
+  return apiFetch(`/api/v1/platform/jobs/${jobId}/retry`, {
+    method: "POST",
+    headers: platformHeaders(creds),
+  });
+}
+
+export function verifyPlatformSupportAccess(
+  creds: PlatformAdminCreds,
+  tenantId: string,
+): Promise<PlatformSupportAccessVerifyResponse> {
+  return apiFetch<PlatformSupportAccessVerifyResponse>(
+    `/api/v1/platform/tenants/${tenantId}/support-access`,
+    {
+      headers: platformHeaders(creds),
+    },
   );
+}
+
+export async function fetchPlatformMetrics(creds: PlatformAdminCreds): Promise<string> {
+  const res = await fetch(`${API_BASE}/api/v1/platform/metrics`, {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+    headers: platformHeaders(creds),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `HTTP ${res.status}`);
+  }
+  return res.text();
 }

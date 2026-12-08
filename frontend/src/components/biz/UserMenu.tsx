@@ -5,17 +5,19 @@ import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Dialog from "@radix-ui/react-dialog";
-import { KeyRound, LogOut, Shield, Users, X } from "lucide-react";
+import { Building2, KeyRound, LogOut, Shield, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { changeOwnPassword, fetchAuthStatus, logoutAdmin, UserRole } from "@/lib/api";
+import { changeOwnPassword, fetchAuthStatus, logoutAdmin, logoutAllSessions, UserRole } from "@/lib/api";
 import { errorMessage } from "@/lib/api/errors";
 
 const ROLE_META: Record<UserRole, { label: string; tone: "default" | "info" | "muted" }> = {
+  owner: { label: "管理员", tone: "default" },
   admin: { label: "管理员", tone: "default" },
-  reviewer: { label: "审核员", tone: "info" },
-  operator: { label: "运营", tone: "muted" },
+  operator: { label: "内容运营", tone: "info" },
+  reviewer: { label: "内容运营", tone: "info" },
+  editor: { label: "内容运营", tone: "info" },
 };
 
 export function UserMenu() {
@@ -46,6 +48,16 @@ export function UserMenu() {
       toast.success("已安全退出登录");
     } catch (err) {
       toast.error(`退出失败：${errorMessage(err)}`);
+    }
+  };
+
+  const handleLogoutAll = async () => {
+    try {
+      const res = await logoutAllSessions();
+      await queryClient.invalidateQueries();
+      toast.success(`已退出全部设备（吊销 ${res.revoked_count} 个在线会话）`);
+    } catch (err) {
+      toast.error(`操作失败：${errorMessage(err)}`);
     }
   };
 
@@ -102,16 +114,27 @@ export function UserMenu() {
               </p>
             </div>
 
-            {role === "admin" && (
-              <DropdownMenu.Item asChild>
-                <Link
-                  href="/settings/members"
-                  className="mt-1 flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-foreground outline-none hover:bg-muted"
-                >
-                  <Users className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-                  成员与权限管理
-                </Link>
-              </DropdownMenu.Item>
+            {(role === "owner" || role === "admin") && (
+              <>
+                <DropdownMenu.Item asChild>
+                  <Link
+                    href="/settings/organization"
+                    className="mt-1 flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-foreground outline-none hover:bg-muted"
+                  >
+                    <Building2 className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                    组织治理与合规
+                  </Link>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item asChild>
+                  <Link
+                    href="/settings/members"
+                    className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-foreground outline-none hover:bg-muted"
+                  >
+                    <Users className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                    成员与权限管理
+                  </Link>
+                </DropdownMenu.Item>
+              </>
             )}
 
             {canChangePwd && (
@@ -132,13 +155,22 @@ export function UserMenu() {
             )}
 
             {auth?.auth_enabled && auth.authenticated && (
-              <DropdownMenu.Item
-                onSelect={() => void handleLogout()}
-                className="mt-1 flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-rose-600 outline-none hover:bg-rose-50"
-              >
-                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                退出登录
-              </DropdownMenu.Item>
+              <>
+                <DropdownMenu.Item
+                  onSelect={() => void handleLogoutAll()}
+                  className="mt-1 flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-amber-700 outline-none hover:bg-amber-50"
+                >
+                  <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+                  踢出全部在线设备
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  onSelect={() => void handleLogout()}
+                  className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-rose-600 outline-none hover:bg-rose-50"
+                >
+                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                  退出登录
+                </DropdownMenu.Item>
+              </>
             )}
           </DropdownMenu.Content>
         </DropdownMenu.Portal>

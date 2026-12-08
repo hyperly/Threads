@@ -1,0 +1,141 @@
+# Multi-role SaaS production topology (Modular Monolith deployed by process role, §2.2 & §2.13)
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: threads_saas
+      POSTGRES_USER: ${POSTGRES_USER:-threads_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-threads_app} -d threads_saas"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-threads_app}:${POSTGRES_PASSWORD}@postgres:5432/threads_saas
+      REDIS_URL: redis://redis:6379/0
+      REDIS_ENABLED: "true"
+      ENABLE_BACKGROUND_SCHEDULER: "false"
+      API_AUTH_ENABLED: "true"
+      CSRF_PROTECTION_ENABLED: "true"
+      STRUCTURED_JSON_LOGS: "true"
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?Set strong 32+ char APP_ENCRYPTION_KEY}
+      API_ADMIN_PASSWORD: ${API_ADMIN_PASSWORD:?Set strong 12+ char API_ADMIN_PASSWORD}
+      API_SESSION_SECRET: ${API_SESSION_SECRET:?Set strong API_SESSION_SECRET}
+      PLATFORM_ADMIN_SECRET: ${PLATFORM_ADMIN_SECRET:?Set strong PLATFORM_ADMIN_SECRET}
+      ASSET_STORAGE_BACKEND: ${ASSET_STORAGE_BACKEND:-s3}
+      PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-https://api.example.com}
+      THREADS_PUBLISH_DRY_RUN: ${THREADS_PUBLISH_DRY_RUN:-true}
+    ports:
+      - "8001:8001"
+    security_opt:
+      - no-new-privileges:true
+
+  worker-generation:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers.runner", "--role", "generation", "--poll-interval", "1.5"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-threads_app}:${POSTGRES_PASSWORD}@postgres:5432/threads_saas
+      REDIS_URL: redis://redis:6379/0
+      REDIS_ENABLED: "true"
+      ENABLE_BACKGROUND_SCHEDULER: "false"
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY}
+      ASSET_STORAGE_BACKEND: ${ASSET_STORAGE_BACKEND:-s3}
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+    security_opt:
+      - no-new-privileges:true
+
+  worker-publish:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers.runner", "--role", "publish", "--poll-interval", "2.0"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-threads_app}:${POSTGRES_PASSWORD}@postgres:5432/threads_saas
+      REDIS_URL: redis://redis:6379/0
+      REDIS_ENABLED: "true"
+      ENABLE_BACKGROUND_SCHEDULER: "false"
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY}
+      PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-https://api.example.com}
+      THREADS_PUBLISH_DRY_RUN: ${THREADS_PUBLISH_DRY_RUN:-true}
+    security_opt:
+      - no-new-privileges:true
+
+  scheduler:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers.runner", "--role", "scheduler", "--scheduler-interval", "30"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-threads_app}:${POSTGRES_PASSWORD}@postgres:5432/threads_saas
+      REDIS_URL: redis://redis:6379/0
+      REDIS_ENABLED: "true"
+      ENABLE_BACKGROUND_SCHEDULER: "false"
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY}
+      THREADS_PUBLISH_DRY_RUN: ${THREADS_PUBLISH_DRY_RUN:-true}
+    security_opt:
+      - no-new-privileges:true
+
+  web:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://api:8001}
+    ports:
+      - "3000:3000"
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  pg_data:
+  redis_data:

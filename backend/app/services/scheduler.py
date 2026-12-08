@@ -9,12 +9,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.coordination import coordination
 from app.core.database import SessionLocal
+from app.core.tenancy import tenant_context
 from app.models.account import Account
 from app.models.memory_engage import DailyFollowerSnapshot
 from app.models.publish import PublishTask
 from app.schemas.memory_engage import DailyFollowerRecordRequest
 from app.services.analytics import collect_due_insights, record_daily_followers
+from app.services.job_queue import enqueue_job
 from app.services.threads_publisher import (
     execute_publish_task,
     refresh_token_if_needed,
@@ -24,24 +27,70 @@ from app.services.threads_publisher import (
 logger = logging.getLogger("threads.scheduler")
 
 
-def run_due_publish_tasks(
+def enqueue_due_publish_tasks(
     db: Session,
     *,
     now: datetime | None = None,
     dry_run: bool | None = None,
 ) -> dict[str, int]:
-    """SCHED-1 / SCHED-4: Execute all SCHEDULED PublishTasks whose scheduled_at <= now."""
+    """Leader-only enqueue mode: push due SCHEDULED/RETRY_WAIT PublishTasks into persistent `jobs` queue."""
+    from app.services.platform_ops import is_global_publish_kill_switch_enabled
+
+    ks_enabled, _ks_reason = is_global_publish_kill_switch_enabled(db)
+    if ks_enabled:
+        return {"due": 0, "enqueued": 0, "deduped": 0, "halted_by_kill_switch": 1}
 
     now = now or datetime.now(timezone.utc)
     due_tasks = list(
         db.scalars(
             select(PublishTask)
             .where(
-                PublishTask.status == "SCHEDULED",
+                PublishTask.status.in_(("SCHEDULED", "RETRY_WAIT")),
                 PublishTask.is_deleted.is_(False),
                 PublishTask.scheduled_at <= now,
             )
             .order_by(PublishTask.scheduled_at.asc())
+            .execution_options(skip_tenant_filter=True)
+        ).all()
+    )
+    enqueued = 0
+    deduped = 0
+    for task in due_tasks:
+        _job, created = enqueue_job(
+            db,
+            job_type="publish",
+            payload={"publish_task_id": task.id, "dry_run": dry_run},
+            idempotency_key=f"sched-pub:{task.id}:{task.retry_count}",
+            run_after=now,
+            tenant_id=task.tenant_id,
+            workspace_id=task.workspace_id,
+        )
+        if created:
+            enqueued += 1
+        else:
+            deduped += 1
+    return {"due": len(due_tasks), "enqueued": enqueued, "deduped": deduped}
+
+
+def run_due_publish_tasks(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    dry_run: bool | None = None,
+) -> dict[str, int]:
+    """SCHED-1 / SCHED-4: Execute all SCHEDULED/RETRY_WAIT PublishTasks whose scheduled_at <= now."""
+
+    now = now or datetime.now(timezone.utc)
+    due_tasks = list(
+        db.scalars(
+            select(PublishTask)
+            .where(
+                PublishTask.status.in_(("SCHEDULED", "RETRY_WAIT")),
+                PublishTask.is_deleted.is_(False),
+                PublishTask.scheduled_at <= now,
+            )
+            .order_by(PublishTask.scheduled_at.asc())
+            .execution_options(skip_tenant_filter=True)
         ).all()
     )
 
@@ -50,7 +99,8 @@ def run_due_publish_tasks(
     failed = 0
     for task in due_tasks:
         try:
-            updated = execute_publish_task(db, task.id, dry_run=dry_run, now=now)
+            with tenant_context(db, tenant_id=task.tenant_id, workspace_id=task.workspace_id):
+                updated = execute_publish_task(db, task.id, dry_run=dry_run, now=now)
             if updated.status == "PUBLISHED":
                 published += 1
             elif updated.status == "EXPIRED":
@@ -164,17 +214,26 @@ def run_scheduler_tick(
     *,
     now: datetime | None = None,
     dry_run: bool | None = None,
+    enqueue_only: bool = False,
 ) -> dict[str, Any]:
-    """Run one complete, idempotent scheduler cycle across all 4 periodic jobs."""
+    """Run one leader-elected, idempotent scheduler cycle across all 4 periodic jobs."""
 
     now = now or datetime.now(timezone.utc)
-    return {
-        "ran_at": now.isoformat(),
-        "token_refresh": run_auto_token_refresh(db, now=now, dry_run=dry_run),
-        "publish": run_due_publish_tasks(db, now=now, dry_run=dry_run),
-        "daily_followers": run_daily_follower_snapshots(db, snapshot_date=now.date(), dry_run=dry_run),
-        "insights": run_due_insights_collection(db, now=now, dry_run=dry_run),
-    }
+    with coordination.try_scheduler_leader_lock(db) as is_leader:
+        if not is_leader:
+            return {"ran_at": now.isoformat(), "skipped_non_leader": True}
+        return {
+            "ran_at": now.isoformat(),
+            "leader": True,
+            "token_refresh": run_auto_token_refresh(db, now=now, dry_run=dry_run),
+            "publish": (
+                enqueue_due_publish_tasks(db, now=now, dry_run=dry_run)
+                if enqueue_only
+                else run_due_publish_tasks(db, now=now, dry_run=dry_run)
+            ),
+            "daily_followers": run_daily_follower_snapshots(db, snapshot_date=now.date(), dry_run=dry_run),
+            "insights": run_due_insights_collection(db, now=now, dry_run=dry_run),
+        }
 
 
 class BackgroundScheduler:

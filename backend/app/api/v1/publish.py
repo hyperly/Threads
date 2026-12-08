@@ -2,13 +2,15 @@ import random
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.security import AuthUser, require_permissions, require_roles
+from app.services.audit_service import record_audit_event
 from app.models.account import Account, DEFAULT_SCHEDULE_CONFIG, Persona
 from app.models.candidate import Candidate
 from app.models.publish import PublishTask
@@ -59,7 +61,7 @@ def _enrich_task(db: Session, task: PublishTask) -> PublishTaskDetailOut:
     )
 
 
-@router.get("/accounts/verify")
+@router.get("/accounts/verify", dependencies=[require_roles("admin")])
 def verify_configured_threads_account(db: Session = Depends(get_db)) -> dict:
     """使用 Threads Graph API /v1.0/me 验证已配置测试账号与 OAuth Token，并同步资料至数据库。"""
 
@@ -87,7 +89,7 @@ def verify_configured_threads_account(db: Session = Depends(get_db)) -> dict:
     return {"profile": profile, "recent_posts_count": len(recent_posts), "recent_posts": recent_posts}
 
 
-@router.post("/tasks", response_model=PublishTaskDetailOut, status_code=status.HTTP_201_CREATED)
+@router.post("/tasks", response_model=PublishTaskDetailOut, status_code=status.HTTP_201_CREATED, dependencies=[require_roles("admin", "reviewer")])
 def create_publish_task(
     req: PublishTaskCreateRequest,
     db: Session = Depends(get_db),
@@ -349,7 +351,7 @@ def list_publish_tasks(
     return [_enrich_task(db, t) for t in tasks]
 
 
-@router.patch("/tasks/{task_id}", response_model=PublishTaskDetailOut)
+@router.patch("/tasks/{task_id}", response_model=PublishTaskDetailOut, dependencies=[require_roles("admin", "reviewer")])
 def update_publish_task(
     task_id: str,
     req: PublishTaskUpdateRequest,
@@ -386,8 +388,13 @@ def update_publish_task(
 
 
 @router.delete("/tasks/{task_id}", status_code=status.HTTP_200_OK)
-def delete_publish_task(task_id: str, db: Session = Depends(get_db)) -> dict:
-    """取消/删除未发布的排期任务。"""
+def delete_publish_task(
+    task_id: str,
+    request: Request,
+    actor: AuthUser = require_permissions("publish:cancel"),
+    db: Session = Depends(get_db),
+) -> dict:
+    """取消/删除未发布的排期任务（写入不可变审计日志）。"""
     task = db.get(PublishTask, task_id)
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"PublishTask '{task_id}' not found")
@@ -398,18 +405,83 @@ def delete_publish_task(task_id: str, db: Session = Depends(get_db)) -> dict:
         )
 
     db.delete(task)
+    record_audit_event(
+        db,
+        actor=actor,
+        action="publish.cancel",
+        resource_type="publish_task",
+        resource_id=task_id,
+        status="warning",
+        summary=f"取消排期发布任务 {task_id}",
+        request=request,
+    )
     db.commit()
     return {"deleted": True, "task_id": task_id}
 
 
 @router.post("/tasks/{task_id}/execute", response_model=PublishTaskDetailOut)
-def trigger_publish_task(task_id: str, db: Session = Depends(get_db)) -> PublishTaskDetailOut:
-    """执行指定发布任务（走官方 Threads Graph API 两段式发布）。"""
+def trigger_publish_task(
+    task_id: str,
+    request: Request,
+    actor: AuthUser = require_permissions("publish:execute_now"),
+    db: Session = Depends(get_db),
+) -> PublishTaskDetailOut:
+    """执行指定发布任务（走官方 Threads Graph API 两段式发布，并写入不可变审计日志）。"""
 
     try:
         task = execute_publish_task(db, task_id)
+        record_audit_event(
+            db,
+            actor=actor,
+            action="publish.execute_now",
+            resource_type="publish_task",
+            resource_id=task.id,
+            status="success" if task.status == "PUBLISHED" else "warning",
+            summary=f"手动触发发布任务 {task.id}，执行结果：{task.status}",
+            after={"status": task.status, "threads_post_id": task.threads_post_id},
+            request=request,
+            commit=True,
+        )
         return _enrich_task(db, task)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.post("/tasks/{task_id}/enqueue", status_code=status.HTTP_202_ACCEPTED)
+def enqueue_publish_task_async(
+    task_id: str,
+    request: Request,
+    actor: AuthUser = require_permissions("publish:execute_now"),
+    db: Session = Depends(get_db),
+) -> dict:
+    """异步投递发布任务至持久化队列（立即返回 202 + job_id，由 publish worker 原子领取并执行）。"""
+    from app.services.job_queue import enqueue_job
+
+    task = db.get(PublishTask, task_id)
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"PublishTask '{task_id}' not found")
+    if task.is_deleted or task.status == "DELETED":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="已删除帖子不可重新发布")
+
+    job, created = enqueue_job(
+        db,
+        job_type="publish",
+        payload={"publish_task_id": task.id},
+        idempotency_key=f"manual-pub:{task.id}:{task.retry_count}",
+        created_by_user_id=actor.id,
+        commit=False,
+    )
+    record_audit_event(
+        db,
+        actor=actor,
+        action="publish.enqueue",
+        resource_type="publish_task",
+        resource_id=task.id,
+        summary=f"异步投递发布任务 {task.id} 至队列（job_id={job.id}）",
+        after={"job_id": job.id, "deduplicated": not created},
+        request=request,
+        commit=True,
+    )
+    return {"job_id": job.id, "task_id": task.id, "status": job.status, "deduplicated": not created}

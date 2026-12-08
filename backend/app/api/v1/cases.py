@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import rate_limit
+from app.core.security import AuthUser, rate_limit, require_permissions, resolve_actor_name
+from app.core.tenancy import DEFAULT_TENANT_ID
 
 logger = logging.getLogger(__name__)
 from app.models.account import Account
@@ -50,14 +51,15 @@ def check_case_cl1(
 def submit_case(
     req: CaseSubmitRequest,
     db: Session = Depends(get_db),
+    current_user: AuthUser = require_permissions("case:admit"),
 ) -> dict:
-    """提交新案例（执行 CL-1 机检 + CL-2 人工复读四问，支持 CL-4 负例库分流）。"""
+    """提交并复核新案例入库（仅管理员可复核准入：CL-1 机检 + CL-2 人工复读四问）。"""
 
     case_obj, cl1_result, audit = admit_case(
         db,
         req.case,
         req.cl2_answers,
-        operator=req.operator,
+        operator=resolve_actor_name(current_user, req.operator),
         campaign_market=req.campaign_market,
         check_url_live=req.check_url_live,
     )
@@ -219,12 +221,15 @@ def archive_case(
     case_id: str,
     req: CaseArchiveRequest,
     db: Session = Depends(get_db),
+    current_user: AuthUser = require_permissions("case:archive"),
 ) -> dict:
     """将案例从活跃库淘汰归档（保留原文、永久 ID 与人工反馈，不再参与生成检索）。"""
 
     case_obj = db.get(ReferenceCase, case_id)
     if case_obj is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Case '{case_id}' not found")
+    if case_obj.tenant_id is None and current_user.tenant_id != DEFAULT_TENANT_ID:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="平台公共精选案例仅支持只读引用，禁止租户归档")
     if case_obj.status == "ARCHIVED":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"案例 {case_id} 已经处于已归档状态")
 
@@ -244,7 +249,7 @@ def archive_case(
         cl1_results=[],
         cl2_answers={"replacement_case_id": req.replacement_case_id},
         override_reason=req.reason.strip(),
-        operator=req.operator,
+        operator=resolve_actor_name(current_user, req.operator),
     )
     db.add(audit)
     db.commit()
@@ -265,12 +270,15 @@ def restore_archived_case(
     case_id: str,
     operator: str = Query(default="operator"),
     db: Session = Depends(get_db),
+    current_user: AuthUser = require_permissions("case:archive"),
 ) -> dict:
     """将已归档案例恢复为活跃状态（ADMITTED），占用一个活跃名额。"""
 
     case_obj = db.get(ReferenceCase, case_id)
     if case_obj is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Case '{case_id}' not found")
+    if case_obj.tenant_id is None and current_user.tenant_id != DEFAULT_TENANT_ID:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="平台公共精选案例禁止租户修改状态")
     case_obj.status = "ADMITTED"
     db.add(
         CaseAdmissionAudit(
@@ -279,7 +287,7 @@ def restore_archived_case(
             cl1_passed=True,
             cl1_results=[],
             override_reason="人工恢复归档案例",
-            operator=operator,
+            operator=resolve_actor_name(current_user, operator),
         )
     )
     db.commit()
@@ -325,6 +333,7 @@ class CaseBatchImportRequest(BaseModel):
 def batch_import_cases(
     req: CaseBatchImportRequest,
     db: Session = Depends(get_db),
+    current_user: AuthUser = require_permissions("case:import"),
 ) -> dict:
     """支持网页端上传 .xlsx / .csv / .json 批量新增或增量更新案例库（保留已有使用计数与归因）。"""
     try:
@@ -332,7 +341,7 @@ def batch_import_cases(
             db,
             filename=req.filename,
             content_base64=req.content_base64,
-            operator=req.operator,
+            operator=resolve_actor_name(current_user, req.operator),
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
@@ -361,6 +370,7 @@ def update_case(
     case_id: str,
     req: CaseUpdateRequest,
     db: Session = Depends(get_db),
+    current_user: AuthUser = require_permissions("case:write"),
 ) -> ReferenceCase:
     """在线编辑已入库案例的元数据、原帖存档、约束与元素拆解（保留历史使用计数与审计留痕）。"""
     case_obj = db.scalar(
@@ -370,6 +380,8 @@ def update_case(
     )
     if case_obj is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Case '{case_id}' not found")
+    if case_obj.tenant_id is None and current_user.tenant_id != DEFAULT_TENANT_ID:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="平台公共精选案例为只读，无法由租户直接修改")
 
     if req.title_zh is not None:
         case_obj.title_zh = req.title_zh.strip()
@@ -423,7 +435,7 @@ def update_case(
             cl1_passed=True,
             cl1_results=[],
             override_reason="人工在线编辑案例配置",
-            operator=req.operator,
+            operator=resolve_actor_name(current_user, req.operator),
         )
     )
     db.commit()
@@ -441,8 +453,9 @@ def override_case(
     case_id: str,
     req: CaseOverrideRequest,
     db: Session = Depends(get_db),
+    current_user: AuthUser = require_permissions("case:override"),
 ) -> dict:
-    """CL-3 带有理由的人工特批放行接口。"""
+    """CL-3 带有理由的人工特批放行接口（仅管理员可复核特批）。"""
 
     if req.case.case_id != case_id:
         raise HTTPException(
@@ -455,7 +468,7 @@ def override_case(
             req.case,
             req.cl2_answers,
             override_reason=req.override_reason,
-            operator=req.operator,
+            operator=resolve_actor_name(current_user, req.operator),
             campaign_market=req.campaign_market,
             check_url_live=req.check_url_live,
         )

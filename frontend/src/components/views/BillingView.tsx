@@ -5,8 +5,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   Check,
+  Clock,
   Cpu,
   CreditCard,
+  ExternalLink,
   RefreshCw,
   RotateCcw,
   Save,
@@ -32,7 +34,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   BillingPlanTier,
+  createBillingCheckoutSession,
+  createBillingPortalSession,
+  fetchBillingCommercialTiers,
   fetchBillingSummary,
+  StripeCheckoutResponse,
   updateBillingSubscription,
 } from "@/lib/api";
 import { errorMessage } from "@/lib/api/errors";
@@ -86,6 +92,9 @@ export default function BillingView() {
   const [viewCycle, setViewCycle] = useState<"monthly" | "yearly">("monthly");
   const [confirmPlan, setConfirmPlan] = useState<BillingPlanTier | null>(null);
   const [saving, setSaving] = useState(false);
+  const [checkoutBusy, setCheckoutBusy] = useState<string | null>(null);
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [checkoutResult, setCheckoutResult] = useState<StripeCheckoutResponse | null>(null);
 
   // Admin policy form state
   const [enforceHardLimits, setEnforceHardLimits] = useState(false);
@@ -98,6 +107,12 @@ export default function BillingView() {
     queryKey: ["billing-summary"],
     queryFn: () => fetchBillingSummary(),
     staleTime: 20_000,
+  });
+
+  const { data: tiersData } = useQuery({
+    queryKey: ["billing-commercial-tiers"],
+    queryFn: () => fetchBillingCommercialTiers(),
+    staleTime: 60_000,
   });
 
   useEffect(() => {
@@ -170,7 +185,50 @@ export default function BillingView() {
     }
   };
 
+  const handleStripeCheckout = async (planKey: "pro" | "business" | "enterprise") => {
+    setCheckoutBusy(planKey);
+    try {
+      const res = await createBillingCheckoutSession({
+        plan_key: planKey,
+        billing_cycle: viewCycle,
+      });
+      setCheckoutResult(res);
+      toast.success(
+        res.mode === "dry_run"
+          ? `已生成 Stripe 模拟结账会话（${planKey.toUpperCase()} · ${viewCycle}）`
+          : `Stripe 真实结账会话已创建 (${res.session_id || "live"})`,
+      );
+    } catch (err) {
+      toast.error(`创建 Stripe 结账会话失败：${errorMessage(err)}`);
+    } finally {
+      setCheckoutBusy(null);
+    }
+  };
+
+  const handleOpenStripePortal = async () => {
+    setPortalBusy(true);
+    try {
+      const res = await createBillingPortalSession();
+      if (res.mode === "live" && res.portal_url) {
+        window.open(res.portal_url, "_blank", "noopener,noreferrer");
+        toast.success("已打开 Stripe 客户账单门户");
+      } else {
+        toast.info(`当前未配置 STRIPE_SECRET_KEY，返回模拟门户地址：${res.portal_url}`);
+      }
+    } catch (err) {
+      toast.error(`打开账单门户失败：${errorMessage(err)}`);
+    } finally {
+      setPortalBusy(false);
+    }
+  };
+
   const sub = data?.subscription;
+  const isTrial = Boolean(sub && (sub.plan_key === "trial" || sub.status === "TRIAL"));
+  const trialDaysLeft = sub
+    ? Math.max(0, Math.ceil((new Date(sub.cycle_renews_at).getTime() - Date.now()) / 86_400_000))
+    : 0;
+  const displayPlans: BillingPlanTier[] =
+    tiersData?.tiers && tiersData.tiers.length > 0 ? tiersData.tiers : (data?.plans ?? []);
   const chartData = (data?.daily_usage ?? []).map((d) => ({
     ...d,
     label: d.date.slice(5),
@@ -192,11 +250,86 @@ export default function BillingView() {
             )}
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
-          <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} aria-hidden="true" />
-          {isFetching ? t("刷新中…", "Refreshing…") : t("刷新用量", "Refresh Usage")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void handleOpenStripePortal()}
+            disabled={portalBusy}
+          >
+            <ExternalLink className="h-4 w-4" aria-hidden="true" />
+            {portalBusy ? t("打开中…", "Opening…") : t("Stripe 账单门户", "Billing Portal")}
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
+            <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} aria-hidden="true" />
+            {isFetching ? t("刷新中…", "Refreshing…") : t("刷新用量", "Refresh Usage")}
+          </Button>
+        </div>
       </div>
+
+      {/* 14-Day Trial Countdown Banner */}
+      {isTrial && sub && (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+          <div className="flex items-start gap-2.5">
+            <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div>
+              <p className="text-sm font-bold">
+                {t(
+                  `当前处于 14 天免费试用期（剩余约 ${trialDaysLeft} 天）`,
+                  `14-Day Free Trial Active (${trialDaysLeft} days remaining)`,
+                )}
+              </p>
+              <p className="mt-0.5 text-amber-800">
+                {t(
+                  "试用期到期前升级至 Pro / Business / Enterprise 即可保留全部品牌包、账号与历史记忆库，零数据中断。",
+                  "Upgrade to Pro, Business, or Enterprise before trial expiry to keep all brands, accounts, and post history.",
+                )}
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            onClick={() => void handleStripeCheckout("pro")}
+            disabled={checkoutBusy !== null}
+          >
+            <CreditCard className="mr-1.5 h-3.5 w-3.5" />
+            {checkoutBusy === "pro" ? t("创建结账会话…", "Creating checkout…") : t("Stripe 一键升级 Pro", "Upgrade to Pro via Stripe")}
+          </Button>
+        </section>
+      )}
+
+      {/* Stripe Checkout Session Preview Banner */}
+      {checkoutResult && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-300 bg-emerald-50 p-4 text-xs text-emerald-950">
+          <div className="min-w-0">
+            <p className="font-bold">
+              Stripe Checkout 会话已就绪（{checkoutResult.plan_key.toUpperCase()} · {checkoutResult.billing_cycle} · 模式：{checkoutResult.mode}
+              {checkoutResult.session_id ? ` · ${checkoutResult.session_id}` : ""}）
+            </p>
+            <p className="mt-0.5 truncate font-mono text-[11px] text-emerald-800">
+              {checkoutResult.checkout_url}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href={checkoutResult.checkout_url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              {t("打开结账页", "Open Checkout")}
+            </a>
+            <button
+              type="button"
+              onClick={() => setCheckoutResult(null)}
+              className="text-emerald-800 underline"
+            >
+              {t("关闭", "Dismiss")}
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Active Subscription Banner */}
       {sub && (
@@ -478,13 +611,15 @@ export default function BillingView() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-          {(data?.plans ?? []).map((plan) => {
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-4">
+          {displayPlans.map((plan) => {
             const isCurrent =
               sub?.plan_key === plan.plan_key && sub?.billing_cycle === viewCycle;
             const isSameTier = sub?.plan_key === plan.plan_key;
             const price =
               viewCycle === "yearly" ? plan.yearly_price_usd : plan.monthly_price_usd;
+            const isStripeTier =
+              plan.plan_key === "pro" || plan.plan_key === "business" || plan.plan_key === "enterprise";
 
             return (
               <article
@@ -540,7 +675,7 @@ export default function BillingView() {
                   </ul>
                 </div>
 
-                <div className="mt-6 border-t border-border pt-4">
+                <div className="mt-6 space-y-2 border-t border-border pt-4">
                   <Button
                     variant={isCurrent ? "outline" : "default"}
                     size="sm"
@@ -554,6 +689,20 @@ export default function BillingView() {
                         ? `切换为${viewCycle === "yearly" ? "年付" : "月付"}`
                         : `切换至 ${plan.name}`}
                   </Button>
+                  {isStripeTier && !isCurrent && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="w-full"
+                      disabled={checkoutBusy !== null}
+                      onClick={() =>
+                        void handleStripeCheckout(plan.plan_key as "pro" | "business" | "enterprise")
+                      }
+                    >
+                      <CreditCard className="mr-1.5 h-3.5 w-3.5" />
+                      {checkoutBusy === plan.plan_key ? "生成 Stripe 会话…" : "Stripe 在线订阅"}
+                    </Button>
+                  )}
                 </div>
               </article>
             );

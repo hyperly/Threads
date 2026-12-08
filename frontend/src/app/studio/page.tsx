@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Cpu,
   GitCompare,
   HelpCircle,
   IdCard,
@@ -32,18 +33,22 @@ import { TermHint } from "@/components/ui/tooltip";
 import {
   API_BASE,
   AccountItem,
+  AsyncGenerationJob,
   BrandItem,
   GenerationExecuteResponse,
   GenerationPlan,
+  LlmGatewayConfig,
   PersonaItem,
   approveCandidate,
   createGenerationPlan,
-  executeGenerationPlan,
+  enqueueGenerationJob,
   executePublishTask,
   fetchAccounts,
   fetchBrands,
+  fetchGenerationJob,
+  fetchGenerationJobs,
+  fetchLlmGatewayConfig,
   fetchPersonas,
-  generateVariants,
   recommendPublishSlot,
 } from "@/lib/api";
 import { errorMessage } from "@/lib/api/errors";
@@ -83,6 +88,78 @@ const GENERATION_STAGES = [
   "确定性渲染帖子配图",
 ];
 
+const STAGE_TO_INDEX: Record<string, number> = {
+  queued: 0,
+  retrieving: 0,
+  drafting: 1,
+  humanizing: 2,
+  gating: 3,
+  rendering: 4,
+  done: 4,
+};
+
+function makeIdempotencyKey(prefix: string): string {
+  const rand =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+  return `${prefix}-${rand}`;
+}
+
+async function waitForAsyncJob(
+  jobId: string,
+  onProgress: (snap: { status: string; stage: string; progress: number }) => void,
+): Promise<AsyncGenerationJob> {
+  // Prefer SSE live stage updates; fall back to polling if SSE closes early or fails.
+  const terminal = new Set(["SUCCEEDED", "FAILED", "CANCELED"]);
+  if (typeof window !== "undefined" && typeof EventSource !== "undefined") {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        es.close();
+        resolve();
+      };
+      const es = new EventSource(
+        `${API_BASE}/api/v1/generation-jobs/${encodeURIComponent(jobId)}/events?max_polls=120&poll_interval=0.25`,
+        { withCredentials: true },
+      );
+      const timer = window.setTimeout(finish, 45_000);
+      es.addEventListener("stage", (evt) => {
+        try {
+          const data = JSON.parse((evt as MessageEvent).data) as {
+            status: string;
+            stage: string;
+            progress: number;
+          };
+          onProgress(data);
+          if (terminal.has(data.status)) {
+            window.clearTimeout(timer);
+            finish();
+          }
+        } catch {
+          /* ignore malformed event */
+        }
+      });
+      es.onerror = () => {
+        window.clearTimeout(timer);
+        finish();
+      };
+    });
+  }
+
+  for (let i = 0; i < 60; i++) {
+    const job = await fetchGenerationJob(jobId);
+    onProgress({ status: job.status, stage: job.stage, progress: job.progress });
+    if (terminal.has(job.status)) {
+      return job;
+    }
+    await new Promise((r) => window.setTimeout(r, 500));
+  }
+  return fetchGenerationJob(jobId);
+}
+
 const RECENT_TOPICS_KEY = "threads_studio_recent_topics_v1";
 
 export default function StudioPage() {
@@ -116,11 +193,28 @@ export default function StudioPage() {
   const [allowAccountMismatch, setAllowAccountMismatch] = React.useState(false);
   const [confirmImmediateOpen, setConfirmImmediateOpen] = React.useState(false);
 
-  // Staged progress feedback
+  // Staged progress feedback (backed by real Phase 3 Async Job Queue + SSE)
   const [loadingStep, setLoadingStep] = React.useState<"plan" | "execute" | "variants" | "schedule" | "publish" | null>(
     null,
   );
   const [stageIdx, setStageIdx] = React.useState(0);
+  const [activeJobMeta, setActiveJobMeta] = React.useState<{
+    id: string;
+    stage: string;
+    progress: number;
+    status: string;
+  } | null>(null);
+  const [recentJobs, setRecentJobs] = React.useState<AsyncGenerationJob[]>([]);
+  const [llmConfig, setLlmConfig] = React.useState<LlmGatewayConfig | null>(null);
+
+  const refreshRecentJobs = React.useCallback(async () => {
+    try {
+      const jobs = await fetchGenerationJobs(8);
+      setRecentJobs(jobs);
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   React.useEffect(() => {
     try {
@@ -139,20 +233,14 @@ export default function StudioPage() {
         if (a.length > 0) setSelectedAccountId((prev) => prev || a[0].id);
       })
       .catch((err) => toast.error(`初始化创作工作台失败：${errorMessage(err)}`));
-  }, []);
 
-  // Animate visual pipeline stages while generating
-  React.useEffect(() => {
-    if (loadingStep !== "variants" && loadingStep !== "execute") {
-      setStageIdx(0);
-      return;
-    }
-    setStageIdx(0);
-    const timer = window.setInterval(() => {
-      setStageIdx((prev) => (prev < GENERATION_STAGES.length - 1 ? prev + 1 : prev));
-    }, 1100);
-    return () => window.clearInterval(timer);
-  }, [loadingStep]);
+    fetchLlmGatewayConfig()
+      .then((cfg) => setLlmConfig(cfg))
+      .catch(() => {
+        /* ignore */
+      });
+    void refreshRecentJobs();
+  }, [refreshRecentJobs]);
 
   const rememberTopic = (t: string) => {
     const clean = t.trim();
@@ -210,6 +298,7 @@ export default function StudioPage() {
     }
     rememberTopic(topic);
     setLoadingStep("execute");
+    setStageIdx(0);
     setVariants([]);
     setShowVariantDiff(false);
     try {
@@ -231,17 +320,46 @@ export default function StudioPage() {
         setPlan(activePlan);
         syncAccountFromPlan(activePlan);
       }
-      const res = await executeGenerationPlan(activePlan);
+
+      const enqueued = await enqueueGenerationJob(
+        {
+          mode: "single",
+          plan: activePlan,
+          render_asset: true,
+          persist: true,
+        },
+        makeIdempotencyKey("studio-single"),
+      );
+      setActiveJobMeta({
+        id: enqueued.id,
+        stage: enqueued.stage,
+        progress: enqueued.progress,
+        status: enqueued.status,
+      });
+
+      const completed = await waitForAsyncJob(enqueued.id, (snap) => {
+        setActiveJobMeta({ id: enqueued.id, ...snap });
+        setStageIdx(STAGE_TO_INDEX[snap.stage] ?? 0);
+      });
+
+      void refreshRecentJobs();
+
+      if (completed.status !== "SUCCEEDED" || !completed.result) {
+        throw new Error(completed.error_message || `异步任务执行失败 (${completed.status})`);
+      }
+
+      const res = completed.result as unknown as GenerationExecuteResponse;
       setExecResult(res);
-      if (res.gate_report.passed) {
-        toast.success("成稿已生成且通过自动质检，已自动加入待审核队列");
+      if (res.gate_report?.passed) {
+        toast.success(`异步任务 ${completed.id.slice(0, 8)} 完成且通过质检，已加入待审核队列`);
       } else {
-        toast.warning("成稿已生成，但部分自动质检项未通过，可前往「待审核」修改润色");
+        toast.warning("异步任务已生成成稿，但部分自动质检项未通过，可前往「待审核」修改润色");
       }
     } catch (err) {
       toast.error(`生成文案失败：${errorMessage(err)}`);
     } finally {
       setLoadingStep(null);
+      setActiveJobMeta(null);
     }
   };
 
@@ -252,29 +370,59 @@ export default function StudioPage() {
     }
     rememberTopic(topic);
     setLoadingStep("variants");
+    setStageIdx(0);
     setShowVariantDiff(false);
     try {
-      const res = await generateVariants({
-        brand_id: brandId,
-        persona_key: personaKey,
-        genre,
-        topic: topic.trim(),
-        want_pr: wantPr && genre !== "ask",
-        fit_point: wantPr && genre !== "ask" ? fitPoint.trim() || null : null,
-        variant_count: 3,
+      const enqueued = await enqueueGenerationJob(
+        {
+          mode: "variants",
+          variants_request: {
+            brand_id: brandId,
+            persona_key: personaKey,
+            genre,
+            topic: topic.trim(),
+            want_pr: wantPr && genre !== "ask",
+            fit_point: wantPr && genre !== "ask" ? fitPoint.trim() || null : null,
+            variant_count: 3,
+          },
+        },
+        makeIdempotencyKey("studio-variants"),
+      );
+      setActiveJobMeta({
+        id: enqueued.id,
+        stage: enqueued.stage,
+        progress: enqueued.progress,
+        status: enqueued.status,
       });
-      setVariants(res.variants);
+
+      const completed = await waitForAsyncJob(enqueued.id, (snap) => {
+        setActiveJobMeta({ id: enqueued.id, ...snap });
+        setStageIdx(STAGE_TO_INDEX[snap.stage] ?? 0);
+      });
+
+      void refreshRecentJobs();
+
+      if (completed.status !== "SUCCEEDED" || !completed.result) {
+        throw new Error(completed.error_message || `多版本异步任务失败 (${completed.status})`);
+      }
+
+      const res = completed.result as unknown as {
+        variant_count: number;
+        variants: Array<{ variant_index: number; plan: GenerationPlan; result: GenerationExecuteResponse }>;
+      };
+      setVariants(res.variants || []);
       setActiveVariantIdx(0);
-      if (res.variants.length > 0) {
+      if (res.variants && res.variants.length > 0) {
         setPlan(res.variants[0].plan);
         setExecResult(res.variants[0].result);
         syncAccountFromPlan(res.variants[0].plan);
       }
-      toast.success(`已生成 ${res.variant_count} 个不同骨架版本供并排对比`);
+      toast.success(`异步任务完成：已生成 ${res.variant_count} 个不同骨架版本供并排对比`);
     } catch (err) {
       toast.error(`多版本生成失败：${errorMessage(err)}`);
     } finally {
       setLoadingStep(null);
+      setActiveJobMeta(null);
     }
   };
 
@@ -354,7 +502,24 @@ export default function StudioPage() {
             )}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {llmConfig && (
+            <Link
+              href="/settings/llm"
+              title={t("点击切换租户 LLM 模型或配置 BYOK", "Click to configure LLM routing & BYOK")}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/60 px-2.5 py-1.5 font-mono text-xs text-foreground transition hover:border-primary/50 hover:bg-muted"
+            >
+              <Cpu className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <span>
+                {llmConfig.provider}/{llmConfig.model}
+              </span>
+              {llmConfig.use_byok && (
+                <span className="rounded bg-emerald-100 px-1 py-0.2 text-[10px] font-semibold text-emerald-700">
+                  BYOK
+                </span>
+              )}
+            </Link>
+          )}
           <Button variant="outline" size="sm" asChild>
             <Link href="/review">{t("前往待审核 →", "Review Desk →")}</Link>
           </Button>
@@ -638,18 +803,30 @@ export default function StudioPage() {
 
         {/* ==================== RIGHT OUTPUT PANEL ==================== */}
         <section className="space-y-4 lg:col-span-7">
-          {/* Staged Progress Bar while Generating */}
+          {/* Staged Progress Bar while Generating (Real Async Job + SSE Stream) */}
           {isGenerating && (
             <div className="rounded-lg border border-primary/30 bg-white p-5 shadow-sm">
-              <div className="mb-3 flex items-center justify-between text-xs font-bold text-primary">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-primary">
                 <span className="inline-flex items-center gap-2">
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  {loadingStep === "variants" ? "正在并行创作 3 个差异化版本…" : "正在创作并执行发布前质检…"}
+                  {loadingStep === "variants"
+                    ? "异步队列实时流：正在创作 3 个差异化版本…"
+                    : "异步队列实时流：正在创作并执行发布前质检…"}
                 </span>
-                <span className="font-mono">
-                  {stageIdx + 1} / {GENERATION_STAGES.length}
+                <span className="font-mono text-[11px]">
+                  {activeJobMeta
+                    ? `Job ${activeJobMeta.id.slice(0, 8)} · ${activeJobMeta.stage} (${activeJobMeta.progress}%)`
+                    : `${stageIdx + 1} / ${GENERATION_STAGES.length}`}
                 </span>
               </div>
+              {activeJobMeta && (
+                <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full bg-primary transition-all duration-300"
+                    style={{ width: `${Math.max(8, activeJobMeta.progress)}%` }}
+                  />
+                </div>
+              )}
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
                 {GENERATION_STAGES.map((label, idx) => {
                   const done = idx < stageIdx;
@@ -887,6 +1064,92 @@ export default function StudioPage() {
                 )}
               </div>
             )
+          )}
+
+          {/* Recent Async Generation Jobs Strip */}
+          {recentJobs.length > 0 && (
+            <div className="rounded-lg border border-border bg-white p-4 shadow-sm">
+              <div className="mb-2.5 flex items-center justify-between">
+                <span className="text-xs font-bold text-foreground">
+                  {t("最近异步生成任务队列 (Async Jobs)", "Recent Async Generation Jobs")} ({recentJobs.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void refreshRecentJobs()}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  {t("刷新队列", "Refresh")}
+                </button>
+              </div>
+              <div className="space-y-1.5">
+                {recentJobs.slice(0, 5).map((job) => {
+                  const canLoad = job.status === "SUCCEEDED" && Boolean(job.result);
+                  return (
+                    <div
+                      key={job.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/30 px-3 py-2 text-xs"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={cn(
+                            "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold",
+                            job.status === "SUCCEEDED"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : job.status === "FAILED"
+                                ? "bg-rose-100 text-rose-800"
+                                : "bg-amber-100 text-amber-800",
+                          )}
+                        >
+                          {job.status}
+                        </span>
+                        <span className="font-mono text-[11px] text-foreground">
+                          {job.job_type === "generation_variants" ? "3-Variants" : "Single"} · {job.id.slice(0, 8)}
+                        </span>
+                        <span className="text-[11px] text-muted-foreground">
+                          {job.stage} ({job.progress}%)
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {new Date(job.created_at).toLocaleTimeString("zh-CN", { hour12: false })}
+                        </span>
+                        {canLoad && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (job.job_type === "generation_variants" && job.result) {
+                                const r = job.result as unknown as {
+                                  variants?: Array<{
+                                    variant_index: number;
+                                    plan: GenerationPlan;
+                                    result: GenerationExecuteResponse;
+                                  }>;
+                                };
+                                if (r.variants && r.variants.length > 0) {
+                                  setVariants(r.variants);
+                                  setActiveVariantIdx(0);
+                                  setPlan(r.variants[0].plan);
+                                  setExecResult(r.variants[0].result);
+                                  toast.success(`已载入历史异步任务 ${job.id.slice(0, 8)} 的对比结果`);
+                                }
+                              } else if (job.result) {
+                                setVariants([]);
+                                setExecResult(job.result as unknown as GenerationExecuteResponse);
+                                toast.success(`已载入历史异步任务 ${job.id.slice(0, 8)} 的生成结果`);
+                              }
+                            }}
+                            className="rounded border border-primary/40 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10"
+                          >
+                            {t("载入预览", "Load")}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           )}
         </section>
       </div>

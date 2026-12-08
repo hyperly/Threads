@@ -38,7 +38,7 @@ import { errorMessage } from "@/lib/api/errors";
 import { useLocale } from "@/lib/i18n/locale";
 
 const ROLE_CARDS: Array<{
-  role: UserRole;
+  role: "admin" | "operator";
   title: string;
   tone: "default" | "info" | "muted";
   permissions: string[];
@@ -48,35 +48,28 @@ const ROLE_CARDS: Array<{
     title: "管理员 (admin)",
     tone: "default",
     permissions: [
-      "成员账号与角色权限管理",
-      "Threads 账号凭据与 Meta 应用配置",
-      "品牌包 / 市场包编辑与版本回退",
-      "包含审核员与运营的全部业务权限",
-    ],
-  },
-  {
-    role: "reviewer",
-    title: "审核员 (reviewer)",
-    tone: "info",
-    permissions: [
-      "审核台稿件通过、排期与结构化打回",
-      "互动收件箱评论回复批准与发送",
-      "高风险已发帖删除与记忆同步",
-      "包含运营的全部创作与数据权限",
+      "案例库复核准入、特批放行、编辑、批量导入与淘汰归档",
+      "成员账号管理、团队邀请与工作区 API Key 签发",
+      "Threads 账号凭据绑定、Meta 应用、LLM 网关 / BYOK、品牌包与套餐审计",
+      "包含内容运营的全部创作、帖子复核、排期与互动权限",
     ],
   },
   {
     role: "operator",
     title: "内容运营 (operator)",
-    tone: "muted",
+    tone: "info",
     permissions: [
-      "今日概览、排期日历与数据复盘查看",
-      "内容创作台多变体生成与稿件编辑",
-      "案例库浏览、导入与草稿回复起草",
-      "不可修改系统凭据或直接放行对外发帖",
+      "一般帖子全链路自主复核：创作生成、待审核放行/打回、排期与发布",
+      "互动收件箱评论同步、回复草稿与自主复核发送、已发帖删除",
+      "案例库只读检索引用、人设维护与数据复盘",
+      "不可复核/修改案例库、不可修改系统凭据、账单与成员权限",
     ],
   },
 ];
+
+function normalizeUiRole(role: UserRole | string): "admin" | "operator" {
+  return role === "owner" || role === "admin" ? "admin" : "operator";
+}
 
 const memberSchema = z.object({
   username: z
@@ -85,7 +78,7 @@ const memberSchema = z.object({
     .max(64, "用户名过长")
     .regex(/^[a-zA-Z0-9_.\-]+$/, "仅支持字母、数字、点、横杠与下划线"),
   display_name: z.string().min(1, "请填写成员姓名"),
-  role: z.enum(["admin", "reviewer", "operator"]),
+  role: z.enum(["admin", "operator"]),
   is_active: z.boolean(),
   password: z.string(),
 });
@@ -155,7 +148,7 @@ export default function MembersView() {
     form.reset({
       username: u.username,
       display_name: u.display_name,
-      role: u.role,
+      role: normalizeUiRole(u.role),
       is_active: u.is_active,
       password: "",
     });
@@ -219,8 +212,8 @@ export default function MembersView() {
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {t(
-              "按管理员 / 审核员 / 运营划分团队权限，保护账号凭据安全与对外发帖审批门禁",
-              "Assign admin, reviewer, and operator roles to protect credentials and publishing gates",
+              "精简双角色权限模型：按管理员 / 内容运营划分职责，保护系统凭据与账单安全，业务链路一贯到底",
+              "Simplified 2-role RBAC: Admin for system/credentials/billing, Content Operator for end-to-end creation, review & publishing",
             )}
           </p>
         </div>
@@ -253,13 +246,13 @@ export default function MembersView() {
           <span>
             {auth?.auth_enabled
               ? "团队登录与 RBAC 权限校验已生效：所有接口均受 HttpOnly 签名会话与角色策略保护。"
-              : "当前处于本地免登开发模式（API_AUTH_ENABLED=false）。你可以提前在此建好管理员/审核员/运营账号，对外或团队共享部署时在 backend/.env 开启 API_AUTH_ENABLED=true 即刻生效。"}
+              : "当前处于本地免登开发模式（API_AUTH_ENABLED=false）。你可以提前在此建好管理员与内容运营账号，对外或团队共享部署时在 backend/.env 开启 API_AUTH_ENABLED=true 即刻生效。"}
           </span>
         </div>
       </div>
 
       {/* RBAC Role Matrix */}
-      <section aria-label="角色权限说明" className="grid grid-cols-1 gap-4 md:grid-cols-3">
+      <section aria-label="角色权限说明" className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {ROLE_CARDS.map((card) => (
           <div key={card.role} className="rounded-lg border border-border bg-white p-4 shadow-sm">
             <div className="flex items-center justify-between">
@@ -268,7 +261,7 @@ export default function MembersView() {
                 {card.title}
               </h2>
               <Badge tone={card.tone}>
-                {users.filter((u) => u.role === card.role && u.is_active).length} 人
+                {users.filter((u) => normalizeUiRole(u.role) === card.role && u.is_active).length} 人
               </Badge>
             </div>
             <ul className="mt-3 space-y-1.5 text-xs text-muted-foreground">
@@ -310,12 +303,13 @@ export default function MembersView() {
               ) : users.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-muted-foreground">
-                    尚未创建团队成员。点击右上角「新建成员」添加第一位管理员或审核员。
+                    尚未创建团队成员。点击右上角「新建成员」添加第一位管理员或内容运营。
                   </td>
                 </tr>
               ) : (
                 users.map((u) => {
-                  const roleCard = ROLE_CARDS.find((r) => r.role === u.role);
+                  const normalized = normalizeUiRole(u.role);
+                  const roleCard = ROLE_CARDS.find((r) => r.role === normalized);
                   return (
                     <tr key={u.id} className="hover:bg-muted/30">
                       <td className="px-4 py-3">
@@ -418,9 +412,8 @@ export default function MembersView() {
                   {...form.register("role")}
                   className="h-9 w-full rounded-md border border-border bg-white px-3 text-xs"
                 >
-                  <option value="admin">管理员 (admin) — 全部权限</option>
-                  <option value="reviewer">审核员 (reviewer) — 审核放行 + 创作运营</option>
-                  <option value="operator">运营 (operator) — 创作、排期与数据查看</option>
+                  <option value="admin">管理员 (admin) — 系统管理 + 全部运营权限</option>
+                  <option value="operator">内容运营 (operator) — 创作、审核、排期、发帖与互动</option>
                 </select>
               </div>
 

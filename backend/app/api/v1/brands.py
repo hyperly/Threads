@@ -1,15 +1,16 @@
 import re
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import require_roles
+from app.core.security import AuthUser, require_roles, resolve_actor_name
 from app.models.account import Account, DEFAULT_SCHEDULE_CONFIG, Persona
 from app.models.brand import Brand, BrandVersion
 from app.models.candidate import Candidate
@@ -135,7 +136,7 @@ class AccountCreate(BaseModel):
     tester_invite_status: Literal["未邀请", "已邀请", "已接受"] = "已接受"
     timezone: str = "America/New_York"
     schedule_config: ScheduleConfig = Field(default_factory=ScheduleConfig)
-    brand_id: str | None = "duet-us"
+    brand_id: str | None = None
 
     @field_validator("oauth_access_token")
     @classmethod
@@ -184,6 +185,11 @@ def _brand_snapshot(brand: Brand) -> dict:
     return BrandOut.model_validate(brand).model_dump(mode="json")
 
 
+def _resolve_brand(db: Session, brand_ref: str) -> Brand | None:
+    """Resolve a brand within the current workspace by internal brand_id or workspace slug."""
+    return db.scalar(select(Brand).where(or_(Brand.brand_id == brand_ref, Brand.slug == brand_ref)))
+
+
 @router.get("/brands", response_model=list[BrandOut])
 def list_brands(db: Session = Depends(get_db)) -> list[Brand]:
     return list(db.scalars(select(Brand).order_by(Brand.brand_id.asc())).all())
@@ -191,21 +197,34 @@ def list_brands(db: Session = Depends(get_db)) -> list[Brand]:
 
 @router.get("/brands/{brand_id}", response_model=BrandOut)
 def get_brand(brand_id: str, db: Session = Depends(get_db)) -> Brand:
-    brand = db.get(Brand, brand_id)
+    brand = _resolve_brand(db, brand_id)
     if brand is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brand '{brand_id}' not found")
     return brand
 
 
-@router.post("/brands", response_model=BrandOut, status_code=status.HTTP_201_CREATED, dependencies=[require_roles("admin")])
-def create_brand(req: BrandCreate, db: Session = Depends(get_db)) -> Brand:
-    """PRD-v5.1 BRAND-1: 新建品牌包（换品牌不改代码），自动记录 v1 版本快照。"""
-    bid = req.brand_id.strip()
-    if db.get(Brand, bid) is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Brand '{bid}' 已存在")
+@router.post("/brands", response_model=BrandOut, status_code=status.HTTP_201_CREATED)
+def create_brand(
+    req: BrandCreate,
+    db: Session = Depends(get_db),
+    current_user: AuthUser = require_roles("admin"),
+) -> Brand:
+    """PRD-v5.1 BRAND-1: 新建品牌包（工作区内按 slug 唯一，跨工作区不冲突），自动记录 v1 版本快照。"""
+    slug = req.brand_id.strip()
+    if _resolve_brand(db, slug) is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Brand '{slug}' 已存在")
+
+    # If another tenant/workspace already uses this PK string, assign a collision-free internal brand_id
+    pk_taken = db.scalar(
+        select(Brand.brand_id)
+        .where(Brand.brand_id == slug)
+        .execution_options(skip_tenant_filter=True)
+    )
+    internal_bid = f"{slug[:48]}-{uuid.uuid4().hex[:8]}" if pk_taken is not None else slug
 
     data = req.model_dump(exclude={"change_note"})
-    data["brand_id"] = bid
+    data["brand_id"] = internal_bid
+    data["slug"] = slug
     data["brand_messages"] = [m.model_dump() for m in req.brand_messages]
     data["verified_features"] = [f.model_dump() for f in req.verified_features]
     brand = Brand(**data)
@@ -217,7 +236,7 @@ def create_brand(req: BrandCreate, db: Session = Depends(get_db)) -> Brand:
             version=brand.version,
             snapshot=_brand_snapshot(brand),
             change_note=req.change_note,
-            operator="operator",
+            operator=resolve_actor_name(current_user, "operator"),
         )
     )
     db.commit()
@@ -225,10 +244,15 @@ def create_brand(req: BrandCreate, db: Session = Depends(get_db)) -> Brand:
     return brand
 
 
-@router.patch("/brands/{brand_id}", response_model=BrandOut, dependencies=[require_roles("admin")])
-def update_brand(brand_id: str, req: BrandUpdate, db: Session = Depends(get_db)) -> Brand:
+@router.patch("/brands/{brand_id}", response_model=BrandOut)
+def update_brand(
+    brand_id: str,
+    req: BrandUpdate,
+    db: Session = Depends(get_db),
+    current_user: AuthUser = require_roles("admin"),
+) -> Brand:
     """PRD-v5.1 BRAND-4: 编辑品牌包并生成新版本快照。"""
-    brand = db.get(Brand, brand_id)
+    brand = _resolve_brand(db, brand_id)
     if brand is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brand '{brand_id}' not found")
 
@@ -248,7 +272,7 @@ def update_brand(brand_id: str, req: BrandUpdate, db: Session = Depends(get_db))
             version=brand.version,
             snapshot=_brand_snapshot(brand),
             change_note=req.change_note,
-            operator=req.operator,
+            operator=resolve_actor_name(current_user, req.operator),
         )
     )
     db.commit()
@@ -258,24 +282,32 @@ def update_brand(brand_id: str, req: BrandUpdate, db: Session = Depends(get_db))
 
 @router.get("/brands/{brand_id}/versions", response_model=list[BrandVersionOut])
 def list_brand_versions(brand_id: str, db: Session = Depends(get_db)) -> list[BrandVersion]:
+    brand = _resolve_brand(db, brand_id)
+    if brand is None:
+        return []
     stmt = (
         select(BrandVersion)
-        .where(BrandVersion.brand_id == brand_id)
+        .where(BrandVersion.brand_id == brand.brand_id)
         .order_by(BrandVersion.version.desc())
     )
     return list(db.scalars(stmt).all())
 
 
-@router.post("/brands/{brand_id}/rollback/{target_version}", response_model=BrandOut, dependencies=[require_roles("admin")])
-def rollback_brand_version(brand_id: str, target_version: int, db: Session = Depends(get_db)) -> Brand:
+@router.post("/brands/{brand_id}/rollback/{target_version}", response_model=BrandOut)
+def rollback_brand_version(
+    brand_id: str,
+    target_version: int,
+    db: Session = Depends(get_db),
+    current_user: AuthUser = require_roles("admin"),
+) -> Brand:
     """PRD-v5.1 BRAND-4: 回退品牌包到指定历史版本并生成新版本号。"""
-    brand = db.get(Brand, brand_id)
+    brand = _resolve_brand(db, brand_id)
     if brand is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Brand '{brand_id}' not found")
 
     ver_row = db.scalar(
         select(BrandVersion).where(
-            BrandVersion.brand_id == brand_id,
+            BrandVersion.brand_id == brand.brand_id,
             BrandVersion.version == target_version,
         )
     )
@@ -294,7 +326,7 @@ def rollback_brand_version(brand_id: str, target_version: int, db: Session = Dep
             version=brand.version,
             snapshot=_brand_snapshot(brand),
             change_note=f"回退至历史版本 v{target_version}",
-            operator="operator",
+            operator=resolve_actor_name(current_user, "operator"),
         )
     )
     db.commit()
@@ -571,7 +603,7 @@ def update_account(account_id: str, req: AccountUpdate, db: Session = Depends(ge
     return _to_account_out(acc)
 
 
-@router.post("/accounts/{account_id}/verify")
+@router.post("/accounts/{account_id}/verify", dependencies=[require_roles("admin")])
 def verify_single_account(account_id: str, db: Session = Depends(get_db)) -> dict:
     """实测指定账号 Token 连通性，同步主页昵称/头像，更新 28 天保活时间并写入自测审计日志。"""
     acc = db.get(Account, account_id)
@@ -617,7 +649,7 @@ def verify_single_account(account_id: str, db: Session = Depends(get_db)) -> dic
     return {"account": _to_account_out(acc).model_dump(mode="json"), "profile": profile}
 
 
-@router.post("/accounts/{account_id}/refresh-token", response_model=AccountOut)
+@router.post("/accounts/{account_id}/refresh-token", response_model=AccountOut, dependencies=[require_roles("admin")])
 def refresh_single_account_token(account_id: str, db: Session = Depends(get_db)) -> AccountOut:
     """手动触发指定账号的长期 OAuth Token 刷新。"""
     acc = db.get(Account, account_id)

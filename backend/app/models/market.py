@@ -5,6 +5,7 @@ from sqlalchemy import Boolean, DateTime, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
+from app.core.tenancy import TenantScoped
 from app.models.types import EncryptedText, JSONBCompat
 
 
@@ -53,7 +54,7 @@ class MetaAppConfig(Base):
     )
 
 
-class ApiSelfTestLog(Base):
+class ApiSelfTestLog(TenantScoped, Base):
     """PRD-v5.1 API-5: Audit log for one-click Test API self-tests."""
 
     __tablename__ = "api_selftest_logs"

@@ -5,6 +5,7 @@ from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, Stri
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
+from app.core.tenancy import TenantScoped
 from app.models.types import JSONBCompat
 
 
@@ -16,7 +17,7 @@ def new_uuid() -> str:
     return str(uuid.uuid4())
 
 
-class PostMemory(Base):
+class PostMemory(TenantScoped, Base):
     """PRD-v5.1 MEM-1 ~ MEM-6: Per-account published post / reply memory & extracted facts."""
 
     __tablename__ = "post_memories"
@@ -46,7 +47,7 @@ class PostMemory(Base):
     __table_args__ = (Index("idx_post_memories_account_created", "account_id", "created_at"),)
 
 
-class PostComment(Base):
+class PostComment(TenantScoped, Base):
     """PRD-v5.1 ENGAGE-1 ~ ENGAGE-4: Comments on own posts, AI reply drafts, and approval logs."""
 
     __tablename__ = "post_comments"
@@ -59,7 +60,7 @@ class PostComment(Base):
         String(64), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
     )
     threads_post_id: Mapped[str] = mapped_column(String(128), nullable=False)
-    threads_comment_id: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    threads_comment_id: Mapped[str] = mapped_column(String(128), nullable=False)
     author_username: Mapped[str] = mapped_column(String(128), nullable=False, default="unknown")
     comment_text: Mapped[str] = mapped_column(Text, nullable=False)
     is_skepticism: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -73,12 +74,16 @@ class PostComment(Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     replied_threads_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    retain_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
-    __table_args__ = (Index("idx_post_comments_task_status", "publish_task_id", "status"),)
+    __table_args__ = (
+        UniqueConstraint("account_id", "threads_comment_id", name="uq_post_comments_account_comment"),
+        Index("idx_post_comments_task_status", "publish_task_id", "status"),
+    )
 
 
-class DailyFollowerSnapshot(Base):
+class DailyFollowerSnapshot(TenantScoped, Base):
     """PRD-v5.1 DATA-1: Daily follower count snapshot per account (cannot be backfilled)."""
 
     __tablename__ = "daily_follower_snapshots"

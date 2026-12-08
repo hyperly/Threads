@@ -322,9 +322,10 @@ def _rerun_qc_for_candidate(
     from app.services.llm_provider import get_llm_provider
     from app.services.quality_gate import run_quality_gate_pipeline
 
-    persona = db.get(Persona, cand.persona_id) if cand.persona_id else db.scalar(select(Persona))
-    brand_id = (persona.brand_id if persona else None) or "duet-us"
-    brand = db.get(Brand, brand_id) or db.scalar(select(Brand))
+    persona = db.get(Persona, cand.persona_id) if cand.persona_id else None
+    acc = db.get(Account, cand.account_id) if cand.account_id else None
+    brand_id = (persona.brand_id if persona else None) or (acc.brand_id if acc else None)
+    brand = db.get(Brand, brand_id) if brand_id else None
     if brand is None or persona is None:
         return cand.gate_report or {}
 
@@ -432,8 +433,10 @@ def regenerate_candidate_content(
     if cand is None:
         raise KeyError(f"Candidate '{candidate_id}' not found")
 
-    persona = db.get(Persona, cand.persona_id) if cand.persona_id else db.scalar(select(Persona))
-    brand = db.get(Brand, (persona.brand_id if persona else None) or "duet-us") or db.scalar(select(Brand))
+    persona = db.get(Persona, cand.persona_id) if cand.persona_id else None
+    acc = db.get(Account, cand.account_id) if cand.account_id else None
+    brand_id = (persona.brand_id if persona else None) or (acc.brand_id if acc else None)
+    brand = db.get(Brand, brand_id) if brand_id else None
     if brand is None or persona is None:
         raise ValueError("缺少关联的品牌包或人设配置")
 

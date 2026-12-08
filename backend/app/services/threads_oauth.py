@@ -17,8 +17,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.tenancy import DEFAULT_TENANT_ID, DEFAULT_WORKSPACE_ID, tenant_context
 from app.models.account import Account, DEFAULT_SCHEDULE_CONFIG
+from app.models.commercial import DataDeletionRequest
 from app.models.market import ApiSelfTestLog, MetaAppConfig
+from app.models.memory_engage import PostComment
+from app.models.tenancy import OAuthState, TenantMetaApp
 from app.services.threads_publisher import (
     exchange_code_for_short_token,
     exchange_short_for_long_token,
@@ -74,13 +78,154 @@ def get_or_create_meta_config(db: Session) -> MetaAppConfig:
     return cfg
 
 
-def get_oauth_preflight(db: Session) -> dict:
-    """Check whether Meta App credentials and HTTPS callback are configured for live OAuth."""
+def get_effective_meta_credentials(db: Session, tenant_id: str | None = None) -> dict:
+    """Resolve Meta App credentials: Enterprise tenant BYO Meta App takes precedence over platform MetaAppConfig."""
+    eff_tid = tenant_id or db.info.get("tenant_id")
+    if eff_tid:
+        byo = db.scalar(
+            select(TenantMetaApp)
+            .where(TenantMetaApp.tenant_id == eff_tid, TenantMetaApp.is_active.is_(True))
+            .execution_options(skip_tenant_filter=True)
+        )
+        if byo is not None and (byo.threads_app_id or "").strip():
+            return {
+                "source": "tenant_byo",
+                "app_name": byo.app_name,
+                "threads_app_id": byo.threads_app_id.strip(),
+                "threads_app_secret": byo.threads_app_secret.strip(),
+                "redirect_uri": byo.redirect_uri.strip(),
+                "required_scopes": list(byo.required_scopes or DEFAULT_REQUIRED_SCOPES),
+            }
     cfg = get_or_create_meta_config(db)
-    app_id = (cfg.threads_app_id or "").strip()
-    app_secret = (cfg.threads_app_secret or "").strip()
-    redirect_uri = (cfg.redirect_uri or "").strip()
-    scopes = list(cfg.required_scopes or DEFAULT_REQUIRED_SCOPES)
+    return {
+        "source": "platform",
+        "app_name": cfg.app_name,
+        "threads_app_id": (cfg.threads_app_id or "").strip(),
+        "threads_app_secret": (cfg.threads_app_secret or "").strip(),
+        "redirect_uri": (cfg.redirect_uri or "").strip(),
+        "required_scopes": list(cfg.required_scopes or DEFAULT_REQUIRED_SCOPES),
+    }
+
+
+def _b64url_decode(val: str) -> bytes:
+    padded = val + "=" * (-len(val) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii"))
+
+
+def verify_meta_signed_request(signed_request: str, app_secret: str) -> dict:
+    """Verify official Meta `signed_request` (HMAC-SHA256) used by Deauthorize & Data Deletion callbacks."""
+    if not signed_request or "." not in signed_request:
+        raise ValueError("无效的 signed_request 格式")
+    if not app_secret.strip():
+        raise ValueError("未配置 Meta App Secret，无法校验回调签名")
+    encoded_sig, encoded_payload = signed_request.split(".", 1)
+    try:
+        sig = _b64url_decode(encoded_sig)
+        payload_bytes = _b64url_decode(encoded_payload)
+        data = json.loads(payload_bytes.decode("utf-8"))
+    except Exception as exc:
+        raise ValueError("signed_request 解码失败") from exc
+
+    expected_sig = hmac.new(app_secret.encode("utf-8"), encoded_payload.encode("ascii"), hashlib.sha256).digest()
+    if not hmac.compare_digest(sig, expected_sig):
+        raise ValueError("signed_request HMAC-SHA256 签名校验失败")
+    return data
+
+
+def handle_meta_deauthorize(db: Session, *, signed_request: str) -> dict:
+    """§2.8: Process Meta Deauthorize Callback — disconnect matching Threads accounts & wipe tokens."""
+    creds = get_effective_meta_credentials(db)
+    payload = verify_meta_signed_request(signed_request, creds["threads_app_secret"])
+    threads_uid = str(payload.get("user_id") or "").strip()
+    if not threads_uid:
+        raise ValueError("signed_request 缺少 user_id")
+
+    accounts = list(
+        db.scalars(
+            select(Account)
+            .where(Account.threads_user_id == threads_uid)
+            .execution_options(skip_tenant_filter=True)
+        ).all()
+    )
+    prev_guard = db.info.get("skip_tenant_write_guard", False)
+    db.info["skip_tenant_write_guard"] = True
+    try:
+        for acc in accounts:
+            acc.status = "DISCONNECTED"
+            acc.oauth_access_token = ""
+        db.commit()
+    finally:
+        db.info["skip_tenant_write_guard"] = prev_guard
+
+    return {"deauthorized": True, "threads_user_id": threads_uid, "disconnected_accounts": len(accounts)}
+
+
+def handle_meta_data_deletion(db: Session, *, signed_request: str) -> dict:
+    """§2.8: Process Meta Data Deletion Callback — scrub OAuth tokens & PII comments, return confirmation_code."""
+    creds = get_effective_meta_credentials(db)
+    payload = verify_meta_signed_request(signed_request, creds["threads_app_secret"])
+    threads_uid = str(payload.get("user_id") or "").strip()
+    if not threads_uid:
+        raise ValueError("signed_request 缺少 user_id")
+
+    code = f"del_{secrets.token_hex(12)}"
+    accounts = list(
+        db.scalars(
+            select(Account)
+            .where(Account.threads_user_id == threads_uid)
+            .execution_options(skip_tenant_filter=True)
+        ).all()
+    )
+    acct_ids = [a.id for a in accounts]
+    scrubbed_comments = 0
+
+    prev_guard = db.info.get("skip_tenant_write_guard", False)
+    db.info["skip_tenant_write_guard"] = True
+    try:
+        for acc in accounts:
+            acc.status = "DISCONNECTED"
+            acc.oauth_access_token = ""
+            acc.avatar_url = None
+        if acct_ids:
+            comments = list(
+                db.scalars(
+                    select(PostComment)
+                    .where(PostComment.account_id.in_(acct_ids))
+                    .execution_options(skip_tenant_filter=True)
+                ).all()
+            )
+            for c in comments:
+                c.author_username = "[deleted]"
+                c.comment_text = "[deleted per Meta data deletion request]"
+                scrubbed_comments += 1
+
+        rec = DataDeletionRequest(
+            confirmation_code=code,
+            threads_user_id=threads_uid,
+            status="COMPLETED",
+            summary=f"Disconnected {len(accounts)} account(s) and scrubbed {scrubbed_comments} comment record(s).",
+            detail={"disconnected_accounts": len(accounts), "scrubbed_comments": scrubbed_comments},
+        )
+        db.add(rec)
+        db.commit()
+    finally:
+        db.info["skip_tenant_write_guard"] = prev_guard
+
+    base = (settings.public_api_base_url or settings.frontend_base_url or "http://localhost:8001").rstrip("/")
+    return {
+        "url": f"{base}/api/v1/oauth/threads/data-deletion/{code}",
+        "confirmation_code": code,
+        "status": "COMPLETED",
+    }
+
+
+def get_oauth_preflight(db: Session) -> dict:
+    """Check whether Meta App credentials (tenant BYO or platform) and HTTPS callback are ready."""
+    cfg = get_effective_meta_credentials(db)
+    app_id = cfg["threads_app_id"]
+    app_secret = cfg["threads_app_secret"]
+    redirect_uri = cfg["redirect_uri"]
+    scopes = cfg["required_scopes"]
 
     app_id_ok = bool(app_id)
     app_secret_ok = bool(app_secret)
@@ -97,7 +242,7 @@ def get_oauth_preflight(db: Session) -> dict:
         missing.append("OAuth 回调地址必须为 HTTPS（Meta 强制要求）")
 
     return {
-        "app_name": cfg.app_name,
+        "app_name": cfg["app_name"],
         "app_id_configured": app_id_ok,
         "app_secret_configured": app_secret_ok,
         "redirect_uri": redirect_uri,
@@ -109,30 +254,48 @@ def get_oauth_preflight(db: Session) -> dict:
     }
 
 
-def create_oauth_state(payload: dict) -> tuple[str, int]:
-    """Create a signed, single-use, 10-minute-TTL OAuth state token."""
+def create_oauth_state(payload: dict, *, db: Session | None = None) -> tuple[str, int]:
+    """Create a signed, single-use, 10-minute-TTL OAuth state token (persisted in DB `oauth_states` when db provided)."""
     now_ts = time.time()
     nonce = secrets.token_urlsafe(16)
     exp_ts = int(now_ts) + OAUTH_STATE_TTL_SECONDS
+    tid = (db.info.get("tenant_id") if db is not None else None) or payload.get("tenant_id") or DEFAULT_TENANT_ID
+    wid = (db.info.get("workspace_id") if db is not None else None) or payload.get("workspace_id") or DEFAULT_WORKSPACE_ID
 
     envelope = {
         **payload,
+        "tenant_id": tid,
+        "workspace_id": wid,
         "nonce": nonce,
         "exp": exp_ts,
     }
     raw_bytes = json.dumps(envelope, separators=(",", ":"), sort_keys=True).encode("utf-8")
     body_b64 = base64.urlsafe_b64encode(raw_bytes).decode("ascii").rstrip("=")
     sig = hmac.new(_state_signing_key(), body_b64.encode("ascii"), hashlib.sha256).hexdigest()
+    state_token = f"{body_b64}.{sig}"
 
     with _state_lock:
         _prune_expired_nonces(now_ts)
         _pending_nonces[nonce] = float(exp_ts)
 
-    return f"{body_b64}.{sig}", OAUTH_STATE_TTL_SECONDS
+    if db is not None:
+        db.add(
+            OAuthState(
+                state=nonce,
+                tenant_id=tid,
+                workspace_id=wid,
+                initiated_by=str(payload.get("initiated_by") or "admin"),
+                payload=envelope,
+                expires_at=datetime.fromtimestamp(exp_ts, tz=timezone.utc),
+            )
+        )
+        db.commit()
+
+    return state_token, OAUTH_STATE_TTL_SECONDS
 
 
-def consume_oauth_state(state_token: str) -> dict:
-    """Validate HMAC signature, TTL, and single-use nonce; raises ValueError on any failure."""
+def consume_oauth_state(state_token: str, *, db: Session | None = None) -> dict:
+    """Validate HMAC signature, TTL, and single-use nonce (DB `oauth_states` across replicas + in-memory fallback)."""
     if not state_token or "." not in state_token:
         raise ValueError("无效的 OAuth state 参数")
 
@@ -152,6 +315,26 @@ def consume_oauth_state(state_token: str) -> dict:
     nonce = str(envelope.get("nonce") or "")
     if not nonce or exp <= now_ts:
         raise ValueError("OAuth 授权会话已超时（超过 10 分钟），请重新点击绑定")
+
+    if db is not None:
+        row = db.scalar(
+            select(OAuthState)
+            .where(OAuthState.state == nonce)
+            .execution_options(skip_tenant_filter=True)
+        )
+        if row is not None:
+            if row.used_at is not None:
+                raise ValueError("OAuth state 已被使用或已失效，请重新发起授权")
+            prev_guard = db.info.get("skip_tenant_write_guard", False)
+            db.info["skip_tenant_write_guard"] = True
+            try:
+                row.used_at = datetime.now(timezone.utc)
+                db.commit()
+            finally:
+                db.info["skip_tenant_write_guard"] = prev_guard
+            with _state_lock:
+                _pending_nonces.pop(nonce, None)
+            return envelope
 
     with _state_lock:
         _prune_expired_nonces(now_ts)
@@ -178,8 +361,8 @@ def build_threads_authorize_url(
         missing_str = "、".join(preflight["missing_items"])
         raise ValueError(f"Meta 应用凭据未就绪，请先前往「集成与诊断」补齐：{missing_str}")
 
-    cfg = get_or_create_meta_config(db)
-    scopes = list(cfg.required_scopes or DEFAULT_REQUIRED_SCOPES)
+    creds = get_effective_meta_credentials(db)
+    scopes = list(creds["required_scopes"] or DEFAULT_REQUIRED_SCOPES)
 
     state, ttl = create_oauth_state(
         {
@@ -189,13 +372,14 @@ def build_threads_authorize_url(
             "role": role,
             "timezone": timezone_str,
             "schedule_config": schedule_config or dict(DEFAULT_SCHEDULE_CONFIG),
-        }
+        },
+        db=db,
     )
 
     params = urlencode(
         {
-            "client_id": cfg.threads_app_id.strip(),
-            "redirect_uri": cfg.redirect_uri.strip(),
+            "client_id": creds["threads_app_id"],
+            "redirect_uri": creds["redirect_uri"],
             "scope": ",".join(scopes),
             "response_type": "code",
             "state": state,
@@ -206,7 +390,7 @@ def build_threads_authorize_url(
         "authorize_url": authorize_url,
         "state": state,
         "expires_in_seconds": ttl,
-        "redirect_uri": cfg.redirect_uri.strip(),
+        "redirect_uri": creds["redirect_uri"],
         "scopes": scopes,
     }
 
@@ -225,6 +409,7 @@ def _upsert_authorized_account(
     timezone_str: str,
     schedule_config: dict | None,
     source_label: str,
+    threads_user_id: str | None = None,
 ) -> tuple[Account, bool]:
     now = datetime.now(timezone.utc)
     clean_handle = handle.strip().lstrip("@")
@@ -241,6 +426,8 @@ def _upsert_authorized_account(
     created = False
     if existing is not None:
         existing.handle = clean_handle
+        if threads_user_id:
+            existing.threads_user_id = threads_user_id
         if display_name:
             existing.display_name = display_name
         if avatar_url:
@@ -261,6 +448,7 @@ def _upsert_authorized_account(
         created = True
         acc = Account(
             handle=clean_handle,
+            threads_user_id=threads_user_id,
             display_name=display_name or clean_handle,
             avatar_url=avatar_url,
             oauth_access_token=access_token,
@@ -270,7 +458,7 @@ def _upsert_authorized_account(
             tester_invite_status="已接受",
             timezone=timezone_str or "America/New_York",
             schedule_config=dict(schedule_config or DEFAULT_SCHEDULE_CONFIG),
-            brand_id=brand_id or settings.default_brand_id,
+            brand_id=brand_id or None,
             last_permission_check_at=now,
         )
         db.add(acc)
@@ -302,12 +490,14 @@ def complete_threads_oauth_callback(
     state: str,
     http_client: httpx.Client | None = None,
 ) -> tuple[Account, bool]:
-    """Verify state, exchange OAuth code -> short token -> 60d long token -> /me profile -> upsert Account."""
-    envelope = consume_oauth_state(state)
-    cfg = get_or_create_meta_config(db)
-    app_id = (cfg.threads_app_id or "").strip()
-    app_secret = (cfg.threads_app_secret or "").strip()
-    redirect_uri = (cfg.redirect_uri or "").strip()
+    """Verify state, exchange OAuth code -> short token -> 60d long token -> /me profile -> upsert Account in tenant workspace."""
+    envelope = consume_oauth_state(state, db=db)
+    tid = str(envelope.get("tenant_id") or DEFAULT_TENANT_ID)
+    wid = str(envelope.get("workspace_id") or DEFAULT_WORKSPACE_ID)
+    creds = get_effective_meta_credentials(db, tenant_id=tid)
+    app_id = creds["threads_app_id"]
+    app_secret = creds["threads_app_secret"]
+    redirect_uri = creds["redirect_uri"]
 
     if not app_id or not app_secret or not redirect_uri:
         raise ValueError("Meta 应用凭据缺失，无法完成 OAuth 换取")
@@ -341,21 +531,24 @@ def complete_threads_oauth_callback(
     handle = str(profile.get("username") or "").strip()
     display_name = str(profile.get("name") or handle).strip()
     avatar_url = profile.get("threads_profile_picture_url")
+    threads_uid = str(profile.get("id") or "").strip() or None
 
-    return _upsert_authorized_account(
-        db,
-        handle=handle,
-        display_name=display_name,
-        avatar_url=str(avatar_url) if avatar_url else None,
-        access_token=long_token,
-        expires_in_seconds=expires_in,
-        account_id=envelope.get("account_id") or None,
-        brand_id=envelope.get("brand_id") or None,
-        role=str(envelope.get("role") or "日常号"),
-        timezone_str=str(envelope.get("timezone") or "America/New_York"),
-        schedule_config=envelope.get("schedule_config"),
-        source_label="OAuth 官方授权",
-    )
+    with tenant_context(db, tenant_id=tid, workspace_id=wid):
+        return _upsert_authorized_account(
+            db,
+            handle=handle,
+            display_name=display_name,
+            avatar_url=str(avatar_url) if avatar_url else None,
+            access_token=long_token,
+            expires_in_seconds=expires_in,
+            account_id=envelope.get("account_id") or None,
+            brand_id=envelope.get("brand_id") or None,
+            role=str(envelope.get("role") or "日常号"),
+            timezone_str=str(envelope.get("timezone") or "America/New_York"),
+            schedule_config=envelope.get("schedule_config"),
+            source_label="OAuth 官方授权",
+            threads_user_id=threads_uid,
+        )
 
 
 def complete_mock_oauth_connect(

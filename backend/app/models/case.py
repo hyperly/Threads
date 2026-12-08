@@ -5,6 +5,7 @@ from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, Stri
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+from app.core.tenancy import SharedOrTenantScoped, TenantScoped
 from app.models.types import JSONBCompat
 
 
@@ -16,10 +17,11 @@ def new_uuid() -> str:
     return str(uuid.uuid4())
 
 
-class ReferenceCase(Base):
+class ReferenceCase(SharedOrTenantScoped, Base):
     __tablename__ = "reference_cases"
 
     case_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
     title_zh: Mapped[str] = mapped_column(String(255), nullable=False)
     url: Mapped[str] = mapped_column(Text, nullable=False)
     author: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -50,12 +52,18 @@ class ReferenceCase(Base):
         "CaseElement", back_populates="reference_case", cascade="all, delete-orphan"
     )
 
+    def __init__(self, **kwargs):
+        if not kwargs.get("code") and kwargs.get("case_id"):
+            kwargs["code"] = kwargs["case_id"]
+        super().__init__(**kwargs)
+
     __table_args__ = (
         Index("idx_ref_cases_usage", "usage_scope", "insertion", "status"),
+        UniqueConstraint("workspace_id", "code", name="uq_ref_cases_workspace_code"),
     )
 
 
-class CaseElement(Base):
+class CaseElement(SharedOrTenantScoped, Base):
     __tablename__ = "case_elements"
 
     element_id: Mapped[str] = mapped_column(String(128), primary_key=True)
@@ -80,7 +88,7 @@ class CaseElement(Base):
     )
 
 
-class CaseAdmissionAudit(Base):
+class CaseAdmissionAudit(TenantScoped, Base):
     """Audit trail for CL-1 machine checks, CL-2 manual review, CL-3 overrides, and CL-4 negative routing."""
 
     __tablename__ = "case_admission_audits"
@@ -97,7 +105,7 @@ class CaseAdmissionAudit(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
-class InsertionLanguageSample(Base):
+class InsertionLanguageSample(SharedOrTenantScoped, Base):
     """Duet-Threads-2026-11-25 INSERTION LANGUAGE LIBRARY (21 samples: real competitor samples + team templates)."""
 
     __tablename__ = "insertion_language_samples"
@@ -120,7 +128,7 @@ class InsertionLanguageSample(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
-class CaseUsageLog(Base):
+class CaseUsageLog(TenantScoped, Base):
     """P0-3: Tracks every published/referenced usage of a ReferenceCase with account & post snapshot."""
 
     __tablename__ = "case_usage_logs"

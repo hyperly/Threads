@@ -4,7 +4,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import rate_limit
+from app.core.security import AuthUser, rate_limit, require_auth
 from app.models.candidate import Candidate
 from app.schemas.generation import (
     CandidateOut,
@@ -41,13 +41,14 @@ def create_generation_plan(
 )
 def run_generation(
     req: GenerationExecuteRequest,
+    current_user: AuthUser = Depends(require_auth),
     db: Session = Depends(get_db),
 ) -> GenerationExecuteResponse:
     """根据组装计划调用大模型与渲染器，输出 Candidate 并自动过四层门禁。"""
 
     enforce_workspace_quota(db, "llm_generations", increment=1)
     try:
-        return execute_generation_plan(db, req)
+        return execute_generation_plan(db, req, created_by_user_id=current_user.id)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     except httpx.HTTPStatusError as exc:
@@ -70,13 +71,14 @@ def run_generation(
 )
 def generate_variants(
     req: GenerationVariantsRequest,
+    current_user: AuthUser = Depends(require_auth),
     db: Session = Depends(get_db),
 ) -> dict:
     """PRD-v5.1 GEN-5: 一次生成 2–3 个不同变体并全部过 QC 门禁。"""
 
     enforce_workspace_quota(db, "llm_generations", increment=max(1, int(req.variant_count or 1)))
     try:
-        variants = generate_multiple_variants(db, req)
+        variants = generate_multiple_variants(db, req, created_by_user_id=current_user.id)
         return {"variant_count": len(variants), "variants": variants}
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc

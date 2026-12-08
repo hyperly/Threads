@@ -194,7 +194,11 @@ def generate_reply_draft(
         if (cand and cand.persona_id)
         else (db.scalar(select(Persona).where(Persona.account_id == account.id)) if account else None)
     )
-    brand = db.get(Brand, account.brand_id) if (account and account.brand_id) else db.scalar(select(Brand))
+    brand = (
+        db.get(Brand, account.brand_id)
+        if (account and account.brand_id)
+        else (db.get(Brand, persona.brand_id) if (persona and persona.brand_id) else None)
+    )
 
     provider = llm_provider or get_llm_provider()
     draft = provider.draft_comment_reply(
@@ -238,7 +242,11 @@ def approve_and_send_reply(
 
     account = db.get(Account, comment.account_id) if comment.account_id else None
     persona = db.scalar(select(Persona).where(Persona.account_id == account.id)) if account else None
-    brand = db.get(Brand, account.brand_id) if (account and account.brand_id) else db.scalar(select(Brand))
+    brand = (
+        db.get(Brand, account.brand_id)
+        if (account and account.brand_id)
+        else (db.get(Brand, persona.brand_id) if (persona and persona.brand_id) else None)
+    )
 
     qc_passed, qc_issues = _check_reply_qc(db, reply_text, persona, brand)
     comment.reply_draft = reply_text

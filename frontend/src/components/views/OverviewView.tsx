@@ -34,6 +34,7 @@ import {
   YAxis,
 } from "recharts";
 
+import { OnboardingBanner } from "@/components/biz/OnboardingBanner";
 import { StatusBadge } from "@/components/biz/StatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -421,6 +422,9 @@ export default function OverviewView() {
           </Button>
         </div>
       </div>
+
+      {/* Onboarding Checklist Banner (auto-hides once all steps complete) */}
+      <OnboardingBanner />
 
       {/* KPI Action Cards */}
       <section aria-label={t("今日核心待办", "Today's KPIs")} className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

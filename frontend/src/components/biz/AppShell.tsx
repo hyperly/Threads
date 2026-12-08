@@ -9,10 +9,12 @@ import {
   BarChart3,
   BookMarked,
   BookOpen,
+  Building2,
   CalendarClock,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  Cpu,
   CreditCard,
   FileStack,
   Inbox,
@@ -23,8 +25,10 @@ import {
   Moon,
   PenSquare,
   Plug,
+  Rocket,
   ScrollText,
   Search,
+  ShieldAlert,
   Sparkles,
   Sun,
   Tag,
@@ -104,10 +108,14 @@ export const NAV_GROUPS: NavGroup[] = [
     titleEn: "Settings",
     items: [
       { href: "/settings/accounts", label: "Threads 账号", labelEn: "Accounts", desc: "账号授权令牌、时区与默认发布窗口", descEn: "OAuth tokens, timezones & windows", icon: UserCheck, keywords: ["accounts", "账号", "token"] },
+      { href: "/settings/organization", label: "组织与合规", labelEn: "Organization", desc: "演练保护、四眼审核、BYO Meta App、API Key 与数据导出", descEn: "Governance, four-eyes, API keys, invites & compliance", icon: Building2, keywords: ["organization", "governance", "api-keys", "invitations", "four-eyes", "组织", "合规", "密钥", "邀请"] },
+      { href: "/settings/llm", label: "LLM 网关与提示词", labelEn: "LLM Gateway", desc: "多厂商合规路由、BYOK 密钥、Token 计量与提示词版本", descEn: "Providers, BYOK keys, token metering & prompt versions", icon: Cpu, keywords: ["llm", "byok", "openai", "anthropic", "deepseek", "prompt", "模型", "网关", "提示词"] },
       { href: "/settings/members", label: "成员与权限", labelEn: "Members & Roles", desc: "团队成员账号、RBAC 角色分配与启停", descEn: "Team members, RBAC roles & passwords", icon: UserCog, keywords: ["members", "users", "rbac", "成员", "权限"] },
       { href: "/settings/integrations", label: "集成与诊断", labelEn: "Integrations", desc: "Meta 应用凭据、保活诊断与审计日志", descEn: "Meta credentials & diagnostics", icon: Plug, keywords: ["test-api", "meta", "诊断", "集成"] },
       { href: "/settings/billing", label: "套餐与用量", labelEn: "Billing & Quotas", desc: "LLM 生成额度、账号上限、发帖用量与套餐升级", descEn: "Plan tiers, LLM & publish quotas", icon: CreditCard, keywords: ["billing", "plan", "quota", "套餐", "用量", "额度"] },
       { href: "/settings/audit", label: "审计日志", labelEn: "Audit Logs", desc: "全站案例、品牌、发帖、诊断与成员操作审计", descEn: "Cross-module operation audit trail", icon: ScrollText, keywords: ["audit", "logs", "审计", "日志"] },
+      { href: "/register", label: "注册与邀请入驻", labelEn: "Sign Up & Invite", desc: "自助开通新租户（14 天试用）或凭邀请令牌加入工作区", descEn: "Self-register new tenant or accept team invite", icon: Rocket, keywords: ["register", "signup", "invite", "onboarding", "注册", "邀请"] },
+      { href: "/platform", label: "平台运营后台", labelEn: "Platform Ops", desc: "独立鉴权：全局急停开关、租户启停、任务重试与指标监控", descEn: "Isolated ops console: kill switch, tenants, jobs & metrics", icon: ShieldAlert, keywords: ["platform", "ops", "kill-switch", "metrics", "平台", "急停", "监控"] },
     ],
   },
 ];
@@ -132,7 +140,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     staleTime: 60_000,
     retry: false,
   });
-  const isAdmin = !auth?.auth_enabled || auth?.role === "admin";
+  const isAdmin = !auth?.auth_enabled || auth?.role === "admin" || auth?.role === "owner";
   const visibleGroups = React.useMemo(
     () => (isAdmin ? NAV_GROUPS : NAV_GROUPS.filter((g) => g.title !== "设置")),
     [isAdmin],

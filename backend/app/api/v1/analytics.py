@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import AuthUser, require_auth, resolve_actor_name, resolve_effective_dry_run
 from app.schemas.analytics import (
     CaseReviewConclusionRequest,
     CaseReviewConclusionResponse,
@@ -49,15 +50,16 @@ def trigger_insights_collection(
 ) -> dict:
     """触发 Insights 回收（指定单帖或扫描全部到期的 D1/D3/D7 任务，PUB-3）。"""
 
+    effective_dry_run = resolve_effective_dry_run(req.dry_run, db=db)
     try:
         if req.publish_task_id:
             age = req.post_age_days or 1
-            fb = collect_insights_for_task(db, req.publish_task_id, age, dry_run=req.dry_run)
+            fb = collect_insights_for_task(db, req.publish_task_id, age, dry_run=effective_dry_run)
             return {
                 "mode": "single",
                 "record": ElementFeedbackOut.model_validate(fb).model_dump(mode="json"),
             }
-        batch: InsightsBatchResult = collect_due_insights(db, dry_run=req.dry_run)
+        batch: InsightsBatchResult = collect_due_insights(db, dry_run=effective_dry_run)
         return {"mode": "batch", **batch.model_dump(mode="json")}
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -91,11 +93,14 @@ def submit_review_conclusion(
     case_id: str,
     req: CaseReviewConclusionRequest,
     db: Session = Depends(get_db),
+    current_user: AuthUser = Depends(require_auth),
 ) -> CaseReviewConclusionResponse:
     """FB-4：将双周复盘的人工结论（带日期与依据帖子）写回具体案例的 constraints 或 usage_scope。"""
 
+    actor = resolve_actor_name(current_user, req.operator)
+    sanitized_req = req.model_copy(update={"operator": actor})
     try:
-        return writeback_review_conclusion(db, case_id, req)
+        return writeback_review_conclusion(db, case_id, sanitized_req)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
@@ -146,8 +151,10 @@ def record_daily_followers_endpoint(
 ) -> DailyFollowerOut:
     """DATA-1：记录账号每日粉丝数快照并计算涨粉增量。"""
 
+    effective_dry_run = resolve_effective_dry_run(req.dry_run, db=db)
+    sanitized_req = req.model_copy(update={"dry_run": effective_dry_run})
     try:
-        snap = record_daily_followers(db, req)
+        snap = record_daily_followers(db, sanitized_req)
         return DailyFollowerOut.model_validate(snap)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

@@ -361,8 +361,14 @@ def _persist_case_and_elements(
     candidate: ReferenceCaseCandidateInput,
     status: str,
 ) -> ReferenceCase:
+    tid = db.info.get("tenant_id")
+    wid = db.info.get("workspace_id")
+    code = candidate.case_id.strip()
     case_obj = ReferenceCase(
-        case_id=candidate.case_id.strip(),
+        case_id=code,
+        code=code,
+        tenant_id=tid,
+        workspace_id=wid,
         title_zh=candidate.title_zh.strip(),
         url=candidate.url.strip(),
         author=candidate.author.strip(),
@@ -391,6 +397,8 @@ def _persist_case_and_elements(
             CaseElement(
                 element_id=elem.element_id.strip(),
                 case_id=case_obj.case_id,
+                tenant_id=tid,
+                workspace_id=wid,
                 role=elem.role.strip(),
                 mechanism=elem.mechanism.strip(),
                 pattern=elem.pattern.strip(),

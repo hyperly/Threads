@@ -18,7 +18,8 @@ from app.schemas.generation import (
 )
 from app.services.assembly import build_generation_plan
 from app.services.asset_renderer import AssetRenderer
-from app.services.llm_provider import LLMProvider, get_llm_provider
+from app.services.llm_gateway import MeteredLLMGateway
+from app.services.llm_provider import LLMProvider
 from app.services.quality_gate import run_quality_gate_pipeline
 
 
@@ -28,6 +29,7 @@ def execute_generation_plan(
     *,
     llm_provider: LLMProvider | None = None,
     asset_renderer: AssetRenderer | None = None,
+    created_by_user_id: str | None = None,
 ) -> GenerationExecuteResponse:
     """Execute GenerationPlan -> LLM -> AssetRenderer -> L1-L4 Quality Gate -> Persist Candidate."""
 
@@ -40,19 +42,20 @@ def execute_generation_plan(
     if persona is None:
         raise ValueError(f"Persona '{plan.persona_key}' 不存在")
 
-    provider = llm_provider or get_llm_provider()
-    draft = provider.generate_draft(plan, brand, persona)
+    gateway = MeteredLLMGateway(db, base_provider=llm_provider)
+    draft = gateway.generate_draft(plan, brand, persona)
 
-    final_draft, gate_report = run_quality_gate_pipeline(db, draft, plan, brand, persona, provider)
+    final_draft, gate_report = run_quality_gate_pipeline(db, draft, plan, brand, persona, gateway)
 
     rendered_asset_url: str | None = None
     if gate_report.passed and req.render_asset and plan.genre in {"chat-log", "profile-card"} and final_draft.asset_payload:
-        renderer = asset_renderer or AssetRenderer()
-        rendered_asset_url = renderer.render(plan.genre, final_draft.asset_payload)  # type: ignore[arg-type]
+        renderer = asset_renderer or AssetRenderer(tenant_id=db.info.get("tenant_id"))
+        rendered_asset_url = renderer.render(plan.genre, final_draft.asset_payload, tenant_id=db.info.get("tenant_id"))  # type: ignore[arg-type]
 
     candidate_out: CandidateOut | None = None
     if req.persist:
         cand = Candidate(
+            created_by_user_id=created_by_user_id,
             account_id=plan.account_id,
             persona_id=plan.persona_id,
             genre=plan.genre,
@@ -71,6 +74,7 @@ def execute_generation_plan(
             ai_flavor_score=gate_report.ai_flavor_score,
             gate_report=gate_report.model_dump(),
             brand_version=brand.version,
+            prompt_template_version=gateway.last_template_version,
             version_history=[],
             brand_substitution_check=gate_report.brand_substitution_check,
             review_status="PENDING_REVIEW" if gate_report.passed else "GATE_BLOCKED",
@@ -100,6 +104,7 @@ def generate_multiple_variants(
     *,
     llm_provider: LLMProvider | None = None,
     asset_renderer: AssetRenderer | None = None,
+    created_by_user_id: str | None = None,
 ) -> list[dict]:
     """PRD-v5.1 GEN-5: Generate 2-3 genuinely different candidate variants using distinct seeds/skeletons."""
 
@@ -123,6 +128,7 @@ def generate_multiple_variants(
             GenerationExecuteRequest(plan=plan, render_asset=req.render_asset, persist=req.persist),
             llm_provider=llm_provider,
             asset_renderer=asset_renderer,
+            created_by_user_id=created_by_user_id,
         )
         results.append(
             {

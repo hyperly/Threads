@@ -146,6 +146,9 @@ def test_critical_2_zero_token_leakage_in_errors_and_responses(client, db_sessio
     assert secret_token not in resp2.text
 
     # 4. Daily followers Graph API failure returns clean 502 without leaking secret_token
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "threads_publish_dry_run", False)
     monkeypatch.setattr("app.services.analytics.httpx.Client", _mock_client_error)
     resp3 = client.post(
         "/api/v1/analytics/followers/record",

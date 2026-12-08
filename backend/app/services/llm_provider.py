@@ -439,10 +439,19 @@ class OpenAICompatibleLLMProvider(LLMProvider):
             content = resp.json()["choices"][0]["message"]["content"]
             return json.loads(content)
 
-    def generate_draft(self, plan: GenerationPlan, brand: Brand, persona: Persona) -> GeneratedDraft:
-        system_prompt = (
-            "You are a native Threads content writer strictly following PRD-v5.1 and Duet-Threads-2026-11-25 "
-            "(brand-first-content + threads-humanizer).\n"
+    def generate_draft(
+        self,
+        plan: GenerationPlan,
+        brand: Brand,
+        persona: Persona,
+        *,
+        system_prompt_override: str | None = None,
+    ) -> GeneratedDraft:
+        forbidden_competitors = ", ".join(brand.forbidden_competitors or []) or "any competing brands listed in brand.forbidden_competitors"
+        forbidden_patterns = ", ".join(brand.forbidden_source_patterns or []) or "repetitive generic source phrasing"
+        donts_text = "; ".join(brand.donts or []) or "Never invent unverified product features or promises."
+        system_prompt = system_prompt_override or (
+            "You are a native Threads content writer following brand-first-content and natural humanizer guidelines.\n"
             "Return ONLY a valid JSON object matching this exact schema:\n"
             "{\n"
             '  "body": "string (<= 500 chars, natural Threads post, no brand name in first sentence)",\n'
@@ -455,12 +464,12 @@ class OpenAICompatibleLLMProvider(LLMProvider):
             '  "downgrade_reason": "string or null",\n'
             '  "comment_angles": ["at least 3 concise Chinese or English comment angles"]\n'
             "}\n"
-            "Strict constraints (2026-11-25 Duet Boundary + Threads Humanizer):\n"
+            f"Strict brand-configured constraints for '{brand.name}':\n"
             "1. Never copy 5+ consecutive words from any reference case.\n"
             "2. Never put the brand name in the first sentence. If embed_carrier is '界面', NEVER mention brand name or alias in body.\n"
-            "3. Never default to repetitive phrasing like 'the guy from Duet' or 'the girl from Duet'. Follow plan.insertion_sample pattern when provided.\n"
-            "4. Never mention forbidden competitors (Hinge, Tinder, Bumble, Raya, Coffee Meets Bagel) or brand.banned_phrases.\n"
-            "5. DUET 2026-11-25 BOUNDARY: Express soul compatibility, shared specific interest, or feeling truly understood through concrete details/dialogue/actions. NEVER invent Match Quiz, Dating Quiz, compatibility scores, or special matching algorithms.\n"
+            f"3. Never use forbidden repetitive source patterns ({forbidden_patterns}). Follow plan.insertion_sample pattern when provided.\n"
+            f"4. Never mention forbidden competitors ({forbidden_competitors}) or any item in brand.banned_phrases.\n"
+            f"5. Brand Boundaries & Product Truth: strictly honor brand.core_message, brand.verified_features, and brand.donts ({donts_text}). NEVER invent unverified features.\n"
             "6. Humanizer voice: Start straight in action/contradiction/emotion, leave natural breathing room in context, mix short and long sentences, allow one small vivid detail, end on emotional aftertaste (NEVER moralize or summarize a lesson).\n"
             "7. Respect plan.memory_context so nothing contradicts what this account has previously posted.\n"
             "8. Strictly follow persona.writing_style (e.g., if casing is 'all_lowercase', use ZERO uppercase English letters; if 'sentence_case', use normal capitalization) and NEVER touch any topic in persona.must_avoid."

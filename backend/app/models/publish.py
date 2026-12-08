@@ -1,10 +1,11 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
+from app.core.tenancy import TenantScoped
 
 
 def utcnow() -> datetime:
@@ -15,13 +16,13 @@ def new_uuid() -> str:
     return str(uuid.uuid4())
 
 
-class PublishTask(Base):
+class PublishTask(TenantScoped, Base):
     __tablename__ = "publish_tasks"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_uuid)
     candidate_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("candidates.id"), nullable=True)
     account_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("accounts.id"), nullable=True)
-    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True, unique=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     scheduled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     jitter_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     latest_publish_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -37,14 +38,17 @@ class PublishTask(Base):
     is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     deleted_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    locked_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key", name="uq_publish_tasks_tenant_idem"),
         Index("idx_publish_tasks_schedule", "status", "scheduled_at"),
     )
 
 
-class ElementFeedback(Base):
+class ElementFeedback(TenantScoped, Base):
     __tablename__ = "element_feedbacks"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_uuid)

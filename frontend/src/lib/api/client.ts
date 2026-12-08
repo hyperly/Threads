@@ -7,9 +7,16 @@ export const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL ??
   "http://localhost:8000";
 
+function readBrowserCookie(name: string): string | null {
+  if (typeof document === "undefined") return null;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = document.cookie.match(new RegExp(`(?:^|; )${escaped}=([^;]*)`));
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
 /**
  * Fully-typed OpenAPI HTTP client generated from FastAPI `/openapi.json` (`schema.d.ts`).
- * Always attaches HttpOnly session cookies (`credentials: "include"`) and disables stale cache.
+ * Always attaches HttpOnly session cookies (`credentials: "include"`) and forwards CSRF token on mutations.
  */
 export const apiClient = createClient<paths>({
   baseUrl: API_BASE,
@@ -17,6 +24,36 @@ export const apiClient = createClient<paths>({
   cache: "no-store",
   headers: {
     "Content-Type": "application/json",
+  },
+});
+
+export const ACTIVE_WORKSPACE_STORAGE_KEY = "threads_active_workspace_id";
+
+export function setClientActiveWorkspaceId(workspaceId: string | null): void {
+  if (typeof window === "undefined") return;
+  if (workspaceId && workspaceId.trim()) {
+    sessionStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, workspaceId.trim());
+  } else {
+    sessionStorage.removeItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+  }
+}
+
+apiClient.use({
+  onRequest({ request }) {
+    const method = request.method.toUpperCase();
+    if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+      const csrf = readBrowserCookie("threads_csrf");
+      if (csrf && !request.headers.has("X-CSRF-Token")) {
+        request.headers.set("X-CSRF-Token", csrf);
+      }
+    }
+    if (typeof window !== "undefined" && !request.headers.has("X-Workspace-Id")) {
+      const activeWs = sessionStorage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+      if (activeWs) {
+        request.headers.set("X-Workspace-Id", activeWs);
+      }
+    }
+    return request;
   },
 });
 

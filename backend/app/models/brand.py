@@ -1,10 +1,11 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
+from app.core.tenancy import TenantScoped
 from app.models.types import JSONBCompat
 
 
@@ -16,10 +17,11 @@ def new_uuid() -> str:
     return str(uuid.uuid4())
 
 
-class Brand(Base):
+class Brand(TenantScoped, Base):
     __tablename__ = "brands"
 
     brand_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    slug: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     category: Mapped[str] = mapped_column(String(128), nullable=False, default="Dating app")
@@ -53,8 +55,15 @@ class Brand(Base):
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
 
+    def __init__(self, **kwargs):
+        if not kwargs.get("slug") and kwargs.get("brand_id"):
+            kwargs["slug"] = kwargs["brand_id"]
+        super().__init__(**kwargs)
 
-class BrandVersion(Base):
+    __table_args__ = (UniqueConstraint("workspace_id", "slug", name="uq_brands_workspace_slug"),)
+
+
+class BrandVersion(TenantScoped, Base):
     """PRD-v5.1 BRAND-4: Immutable version snapshots of a Brand Pack for diff & rollback."""
 
     __tablename__ = "brand_versions"

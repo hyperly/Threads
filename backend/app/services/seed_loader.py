@@ -81,10 +81,11 @@ def load_brand_from_json(db: Session, json_path: Path = DEFAULT_BRAND_JSON_PATH)
             "是否保持先契合再见面？",
             "是否避开玄学、过度承诺、苦哈哈和泛泛话术？",
         ],
-        "case_library_source": {
-            "type": "google_sheet",
-            "url": "https://docs.google.com/spreadsheets/d/19ZSZsyXRI4C5qFsxGEQE4UtSwJ5WsrByORuqYBjXHQk/edit",
-        },
+        "case_library_source": (
+            {"type": "google_sheet", "url": settings.seed_case_library_sheet_url}
+            if settings.seed_case_library_sheet_url
+            else {"type": "platform_library", "url": ""}
+        ),
     }
 
     # Update chat_log_theme to PRD-v5.1 Appendix A.1 colors (#7742EA / #F2F1F7, no logo)

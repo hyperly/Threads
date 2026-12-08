@@ -1,10 +1,11 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+from app.core.tenancy import TenantScoped
 from app.models.types import EncryptedText, JSONBCompat
 
 
@@ -28,11 +29,12 @@ def default_schedule_config() -> dict:
     return dict(DEFAULT_SCHEDULE_CONFIG)
 
 
-class Account(Base):
+class Account(TenantScoped, Base):
     __tablename__ = "accounts"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_uuid)
-    handle: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    handle: Mapped[str] = mapped_column(String(64), nullable=False)
+    threads_user_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     display_name: Mapped[str] = mapped_column(String(128), nullable=False)
     avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     oauth_access_token: Mapped[str] = mapped_column(EncryptedText(), nullable=False, default="")
@@ -51,12 +53,23 @@ class Account(Base):
 
     personas: Mapped[list["Persona"]] = relationship("Persona", back_populates="account", cascade="all, delete-orphan")
 
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "handle", name="uq_accounts_tenant_handle"),
+        Index(
+            "uq_accounts_active_threads_user_id",
+            "threads_user_id",
+            unique=True,
+            sqlite_where=text("threads_user_id IS NOT NULL AND status != 'DISCONNECTED'"),
+            postgresql_where=text("threads_user_id IS NOT NULL AND status != 'DISCONNECTED'"),
+        ),
+    )
 
-class Persona(Base):
+
+class Persona(TenantScoped, Base):
     __tablename__ = "personas"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_uuid)
-    persona_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    persona_key: Mapped[str] = mapped_column(String(64), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     brand_id: Mapped[str | None] = mapped_column(
         String(64), ForeignKey("brands.brand_id", ondelete="SET NULL"), nullable=True
@@ -81,3 +94,5 @@ class Persona(Base):
     )
 
     account: Mapped[Account | None] = relationship("Account", back_populates="personas")
+
+    __table_args__ = (UniqueConstraint("workspace_id", "persona_key", name="uq_personas_workspace_key"),)

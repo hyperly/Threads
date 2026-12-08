@@ -2,21 +2,29 @@
 
 from __future__ import annotations
 
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
+import json
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import AuthUser, rate_limit, require_roles
+from app.core.security import AuthUser, rate_limit, require_permissions, require_roles
+from app.models.commercial import DataDeletionRequest
+from app.models.tenancy import TenantMetaApp
+from app.services.audit_service import record_audit_event
 from app.services.threads_oauth import (
+    DEFAULT_REQUIRED_SCOPES,
     build_threads_authorize_url,
     complete_mock_oauth_connect,
     complete_threads_oauth_callback,
     get_oauth_preflight,
+    handle_meta_data_deletion,
+    handle_meta_deauthorize,
 )
 from app.services.threads_publisher import sanitize_error_message
 
@@ -177,3 +185,136 @@ def threads_oauth_mock_complete(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+class TenantMetaAppUpsertRequest(BaseModel):
+    app_name: str = Field(..., min_length=1, max_length=128)
+    threads_app_id: str = Field(..., min_length=1, max_length=128)
+    threads_app_secret: str | None = Field(default=None, max_length=256)
+    redirect_uri: str = Field(..., min_length=8, max_length=512)
+    required_scopes: list[str] = Field(default_factory=lambda: list(DEFAULT_REQUIRED_SCOPES))
+    is_active: bool = True
+
+
+@router.get("/tenant-app")
+def get_tenant_byo_meta_app(
+    admin: AuthUser = require_permissions("integration:manage"),
+    db: Session = Depends(get_db),
+) -> dict:
+    """企业版自带 Meta App（BYO App）配置查询（App Secret 永不返回明文）。"""
+    row = db.scalar(
+        select(TenantMetaApp)
+        .where(TenantMetaApp.tenant_id == admin.tenant_id)
+        .execution_options(skip_tenant_filter=True)
+    )
+    if row is None:
+        return {"configured": False, "app_name": "", "threads_app_id": "", "secret_configured": False, "redirect_uri": "", "is_active": False}
+    return {
+        "configured": True,
+        "app_name": row.app_name,
+        "threads_app_id": row.threads_app_id,
+        "secret_configured": bool((row.threads_app_secret or "").strip()),
+        "redirect_uri": row.redirect_uri,
+        "required_scopes": list(row.required_scopes or DEFAULT_REQUIRED_SCOPES),
+        "is_active": row.is_active,
+    }
+
+
+@router.put("/tenant-app")
+def upsert_tenant_byo_meta_app(
+    req: TenantMetaAppUpsertRequest,
+    request: Request,
+    admin: AuthUser = require_permissions("integration:manage"),
+    db: Session = Depends(get_db),
+) -> dict:
+    """配置企业版租户自带 Meta App（App Secret 加密落库，审计脱敏）。"""
+    row = db.scalar(
+        select(TenantMetaApp)
+        .where(TenantMetaApp.tenant_id == admin.tenant_id)
+        .execution_options(skip_tenant_filter=True)
+    )
+    if row is None:
+        row = TenantMetaApp(tenant_id=admin.tenant_id)
+        db.add(row)
+    row.app_name = req.app_name.strip()
+    row.threads_app_id = req.threads_app_id.strip()
+    if req.threads_app_secret is not None and req.threads_app_secret.strip():
+        row.threads_app_secret = req.threads_app_secret.strip()
+    row.redirect_uri = req.redirect_uri.strip()
+    row.required_scopes = list(req.required_scopes or DEFAULT_REQUIRED_SCOPES)
+    row.is_active = req.is_active
+
+    record_audit_event(
+        db,
+        actor=admin,
+        action="oauth.update_tenant_meta_app",
+        resource_type="tenant_meta_app",
+        resource_id=admin.tenant_id,
+        summary=f"更新企业自带 Meta App「{row.app_name}」（App ID: {row.threads_app_id}）",
+        after={"app_name": row.app_name, "threads_app_id": row.threads_app_id, "threads_app_secret": req.threads_app_secret},
+        request=request,
+    )
+    db.commit()
+    return get_tenant_byo_meta_app(admin=admin, db=db)
+
+
+async def _extract_signed_request(request: Request) -> str:
+    raw = (await request.body()).decode("utf-8", errors="ignore").strip()
+    if not raw:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="缺少 signed_request")
+    ct = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ct or raw.startswith("{"):
+        try:
+            sr = str(json.loads(raw).get("signed_request") or "").strip()
+            if sr:
+                return sr
+        except Exception:
+            pass
+    parsed = parse_qs(raw, keep_blank_values=False)
+    sr = (parsed.get("signed_request") or [""])[0].strip()
+    if not sr:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="缺少 signed_request 参数")
+    return sr
+
+
+@router.post("/deauthorize")
+async def meta_deauthorize_callback(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Meta App Review 必备：取消授权回调（校验 signed_request，立即断开对应 Threads 账号并清空 Token）。"""
+    signed_request = await _extract_signed_request(request)
+    try:
+        return handle_meta_deauthorize(db, signed_request=signed_request)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post("/data-deletion")
+async def meta_data_deletion_callback(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Meta App Review 必备：数据删除回调（校验 signed_request，脱敏清除关联数据并返回确认码与查询 URL）。"""
+    signed_request = await _extract_signed_request(request)
+    try:
+        return handle_meta_data_deletion(db, signed_request=signed_request)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get("/data-deletion/{confirmation_code}")
+def get_meta_data_deletion_status(
+    confirmation_code: str,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Meta 合规数据删除状态查询端点（凭 confirmation_code 公开查询）。"""
+    row = db.get(DataDeletionRequest, confirmation_code)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Data deletion request not found")
+    return {
+        "confirmation_code": row.confirmation_code,
+        "status": row.status,
+        "summary": row.summary,
+        "created_at": row.created_at.isoformat(),
+    }

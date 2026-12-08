@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import require_roles
+from app.core.security import AuthUser, require_roles, resolve_actor_name, resolve_effective_dry_run
 from app.models.account import Account
 from app.models.candidate import Candidate
 from app.models.memory_engage import PostComment, PostMemory
@@ -86,8 +86,9 @@ def import_history_endpoint(
 ) -> MemoryImportResponse:
     """MEM-1: 从 Threads 官方 API（或 dry-run）导入历史帖子建立记忆。"""
 
+    effective_dry_run = resolve_effective_dry_run(dry_run, db=db)
     try:
-        mems = import_account_history(db, account_id, limit=limit, dry_run=dry_run)
+        mems = import_account_history(db, account_id, limit=limit, dry_run=effective_dry_run)
         return MemoryImportResponse(
             account_id=account_id,
             imported_count=len(mems),
@@ -211,7 +212,7 @@ def list_inbox_comments(
     return result
 
 
-@router.post("/engage/comments/{comment_id}/ignore", response_model=PostCommentOut)
+@router.post("/engage/comments/{comment_id}/ignore", response_model=PostCommentOut, dependencies=[require_roles("admin", "reviewer")])
 def ignore_comment_endpoint(
     comment_id: str,
     db: Session = Depends(get_db),
@@ -252,8 +253,9 @@ def sync_comments_endpoint(
 ) -> CommentSyncResponse:
     """ENGAGE-1: 拉取帖子新评论并自动识别观众质疑（DATA-5）。"""
 
+    effective_dry_run = resolve_effective_dry_run(dry_run, db=db)
     try:
-        created = sync_post_comments(db, publish_task_id, dry_run=dry_run)
+        created = sync_post_comments(db, publish_task_id, dry_run=effective_dry_run)
         all_rows = list(
             db.scalars(
                 select(PostComment)
@@ -287,21 +289,24 @@ def draft_reply_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
-@router.post("/engage/comments/{comment_id}/approve-reply", response_model=PostCommentOut, dependencies=[require_roles("admin", "reviewer")])
+@router.post("/engage/comments/{comment_id}/approve-reply", response_model=PostCommentOut)
 def approve_reply_endpoint(
     comment_id: str,
     req: ReplyApproveRequest,
     db: Session = Depends(get_db),
+    current_user: AuthUser = require_roles("admin", "reviewer"),
 ) -> PostCommentOut:
     """ENGAGE-3: 人工批准并发送评论回复，同时写入帖子记忆。"""
 
+    effective_dry_run = resolve_effective_dry_run(req.dry_run, db=db)
+    actor = resolve_actor_name(current_user, req.approved_by)
     try:
         comment = approve_and_send_reply(
             db,
             comment_id,
             reply_text=req.reply_text,
-            approved_by=req.approved_by,
-            dry_run=req.dry_run,
+            approved_by=actor,
+            dry_run=effective_dry_run,
         )
         return PostCommentOut.model_validate(comment)
     except KeyError as exc:
@@ -318,13 +323,14 @@ def delete_post_endpoint(
 ) -> DeletePostResponse:
     """ENGAGE-5: 填写原因并二次确认后删除已发布帖子，记忆标为已删除且不再重发。"""
 
+    effective_dry_run = resolve_effective_dry_run(req.dry_run, db=db)
     try:
         return delete_published_post(
             db,
             publish_task_id,
             reason=req.reason,
             confirm=req.confirm,
-            dry_run=req.dry_run,
+            dry_run=effective_dry_run,
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

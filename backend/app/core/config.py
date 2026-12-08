@@ -36,6 +36,18 @@ class Settings(BaseSettings):
 
     rendered_assets_dir: str = str(BACKEND_ROOT / "rendered_assets")
     enable_playwright_renderer: bool = True
+    # Asset object storage & signed public URLs (local | s3)
+    asset_storage_backend: str = "local"  # "local" | "s3"
+    public_api_base_url: str = ""  # e.g. "https://api.example.com" for Threads IMAGE fetchable URLs
+    s3_endpoint_url: str = ""  # Cloudflare R2 / S3 / MinIO endpoint
+    s3_bucket_name: str = ""
+    s3_region: str = "auto"
+    s3_access_key_id: str = ""
+    s3_secret_access_key: str = ""
+    s3_public_base_url: str = ""  # Optional custom CDN domain for presigned/public asset URLs
+    asset_signed_url_ttl_seconds: int = 900
+    # Optional Redis distributed coordination (rate limits, circuit breakers, leader lock)
+    redis_enabled: bool = False
 
     # Threads Official API settings
     threads_test_handle: str = "hyperly_insta"
@@ -58,10 +70,44 @@ class Settings(BaseSettings):
     api_session_secret: str = ""
     api_session_ttl_seconds: int = 86400 * 7
     rate_limit_enabled: bool = True
+    csrf_protection_enabled: bool = False
 
     # Case library lifecycle & retirement thresholds
     max_case_usage_count: int = 5
     active_case_capacity_limit: int = 100
+    seed_case_library_sheet_url: str = ""  # Optional external sheet URL (never hardcoded in code)
+
+    # Commercial Stripe billing settings
+    stripe_api_base: str = "https://api.stripe.com/v1"
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_checkout_success_url: str = "http://localhost:3000/settings/billing?checkout=success"
+    stripe_checkout_cancel_url: str = "http://localhost:3000/settings/billing?checkout=canceled"
+    stripe_portal_return_url: str = "http://localhost:3000/settings/billing"
+    stripe_price_pro_monthly: str = ""
+    stripe_price_pro_yearly: str = ""
+    stripe_price_business_monthly: str = ""
+    stripe_price_business_yearly: str = ""
+    stripe_price_enterprise_monthly: str = ""
+    stripe_price_enterprise_yearly: str = ""
+
+    # Transactional email delivery (none | smtp | resend)
+    email_provider: str = "none"
+    email_from_address: str = "noreply@threads-core.local"
+    email_from_name: str = "Threads Content Core"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_use_tls: bool = True
+    smtp_use_ssl: bool = False
+    resend_api_key: str = ""
+    resend_api_base: str = "https://api.resend.com"
+
+    # Platform Operations Console & Observability (§2.12, §2.13)
+    platform_admin_secret: str = ""  # X-Platform-Admin-Key for /api/v1/platform/*
+    platform_admin_allowed_ips: str = ""  # Optional comma-separated IP allowlist
+    structured_json_logs: bool = False
 
     def get_cors_origins(self) -> list[str]:
         origins = [o.strip() for o in (self.cors_allowed_origins or "").split(",") if o.strip()]

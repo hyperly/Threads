@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
+import time
 from typing import Literal
 
 from fastapi import HTTPException, status
@@ -10,13 +14,55 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.tenancy import tenant_context
 from app.models.account import Account
 from app.models.billing import WorkspaceSubscription
 from app.models.candidate import Candidate
+from app.models.commercial import TenantLlmConfig
+from app.models.jobs import AsyncJob, OutboxEvent
 from app.models.market import ApiSelfTestLog
 from app.models.memory_engage import PostComment
 from app.models.publish import PublishTask
+from app.models.tenancy import Membership
 from app.models.user import User
+
+# Commercial SaaS catalog (§2.11): Trial (14d), Pro, Business, Enterprise (+ legacy starter alias)
+ALL_PLANS_CATALOG: dict[str, dict] = {
+    "trial": {
+        "plan_key": "trial",
+        "name": "Trial 14天试用版",
+        "tagline": "14 天免费体验完整内容生产、质检与排期发布闭环",
+        "monthly_price_usd": 0,
+        "yearly_price_usd": 0,
+        "llm_generations_limit": 100,
+        "accounts_limit": 1,
+        "published_posts_limit": 30,
+        "members_limit": 2,
+        "features": [
+            "1 个 Threads 账号与 1 个品牌包",
+            "14 天内 100 次 AI 内容生成",
+            "每月 30 篇定时排期与自动发布",
+            "2 名团队协作成员",
+        ],
+    },
+    "business": {
+        "plan_key": "business",
+        "name": "Business 商业增长版",
+        "tagline": "面向多品牌运营与代理商团队，支持自定义审批流与 API 集成",
+        "monthly_price_usd": 149,
+        "yearly_price_usd": 119,
+        "llm_generations_limit": 5000,
+        "accounts_limit": 20,
+        "published_posts_limit": 3000,
+        "members_limit": 20,
+        "features": [
+            "最多接入 20 个 Threads 账号与 10 个品牌包",
+            "每月 5,000 次 AI 内容生成与变体",
+            "每月 3,000 篇定时发布与互动回复",
+            "20 名成员 + 四眼审批 + API Key 自动化",
+        ],
+    },
+}
 
 PLAN_CATALOG: dict[str, dict] = {
     "starter": {
@@ -84,17 +130,28 @@ def _as_utc(dt: datetime | None) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def _lookup_plan(plan_key: str) -> dict:
+    if plan_key in PLAN_CATALOG:
+        return PLAN_CATALOG[plan_key]
+    if plan_key in ALL_PLANS_CATALOG:
+        return ALL_PLANS_CATALOG[plan_key]
+    return PLAN_CATALOG["pro"]
+
+
+def _is_valid_plan(plan_key: str) -> bool:
+    return plan_key in PLAN_CATALOG or plan_key in ALL_PLANS_CATALOG
+
+
 def get_or_create_subscription(db: Session) -> WorkspaceSubscription:
-    sub = db.get(WorkspaceSubscription, "default")
+    sub = db.scalar(select(WorkspaceSubscription))
     if sub is None:
         now = datetime.now(timezone.utc)
         sub = WorkspaceSubscription(
-            id="default",
             plan_key="pro",
             billing_cycle="monthly",
             status="ACTIVE",
             enforce_hard_limits=False,
-            billing_email="ops@duet-team.local",
+            billing_email="billing@workspace.local",
             cycle_started_at=now.replace(day=1, hour=0, minute=0, second=0, microsecond=0),
             cycle_renews_at=(now.replace(day=1, hour=0, minute=0, second=0, microsecond=0) + timedelta(days=32)).replace(
                 day=1
@@ -108,7 +165,7 @@ def get_or_create_subscription(db: Session) -> WorkspaceSubscription:
 
 
 def _effective_limits(sub: WorkspaceSubscription) -> dict[str, int]:
-    plan = PLAN_CATALOG.get(sub.plan_key, PLAN_CATALOG["pro"])
+    plan = _lookup_plan(sub.plan_key)
     return {
         "llm_generations": sub.custom_llm_quota if sub.custom_llm_quota is not None else plan["llm_generations_limit"],
         "accounts": sub.custom_accounts_limit if sub.custom_accounts_limit is not None else plan["accounts_limit"],
@@ -143,7 +200,16 @@ def _compute_live_usage(db: Session, now: datetime) -> dict[str, int]:
         )
         or 0
     )
-    llm_used = int(cand_month) + int(reply_drafts_month)
+    in_flight_reserved = (
+        db.scalar(
+            select(func.coalesce(func.sum(AsyncJob.quota_reserved), 0)).where(
+                AsyncJob.status.in_(("QUEUED", "RUNNING", "RETRY_WAIT")),
+                AsyncJob.created_at >= month_start,
+            )
+        )
+        or 0
+    )
+    llm_used = int(cand_month) + int(reply_drafts_month) + int(in_flight_reserved)
 
     accounts_used = int(db.scalar(select(func.count(Account.id))) or 0)
 
@@ -161,8 +227,17 @@ def _compute_live_usage(db: Session, now: datetime) -> dict[str, int]:
         db.scalar(select(func.count(PublishTask.id)).where(PublishTask.status == "SCHEDULED")) or 0
     )
 
-    active_users = int(db.scalar(select(func.count(User.id)).where(User.is_active.is_(True))) or 0)
-    members_used = max(1, active_users)
+    active_members = int(
+        db.scalar(
+            select(func.count(Membership.id)).where(Membership.status == "ACTIVE")
+        )
+        or 0
+    )
+    if active_members > 0:
+        members_used = active_members
+    else:
+        active_users = int(db.scalar(select(func.count(User.id)).where(User.is_active.is_(True))) or 0)
+        members_used = max(1, active_users)
 
     return {
         "llm_generations": llm_used,
@@ -178,7 +253,25 @@ def enforce_workspace_quota(
     metric: Literal["llm_generations", "accounts", "published_posts", "members"],
     increment: int = 1,
 ) -> None:
-    """When enforce_hard_limits=True on the workspace subscription, reject operations exceeding plan quota with HTTP 402."""
+    """When enforce_hard_limits=True on the workspace subscription, reject operations exceeding plan quota with HTTP 402.
+
+    Enterprise BYOK tenants bypass platform `llm_generations` quota checks (§2.9).
+    """
+    if metric == "llm_generations":
+        tid = db.info.get("tenant_id")
+        if tid:
+            llm_cfg = db.scalar(
+                select(TenantLlmConfig)
+                .where(
+                    TenantLlmConfig.tenant_id == tid,
+                    TenantLlmConfig.use_byok.is_(True),
+                    TenantLlmConfig.is_active.is_(True),
+                )
+                .execution_options(skip_tenant_filter=True)
+            )
+            if llm_cfg is not None and (llm_cfg.api_key_encrypted or "").strip():
+                return
+
     sub = get_or_create_subscription(db)
     if not sub.enforce_hard_limits:
         return
@@ -196,7 +289,7 @@ def enforce_workspace_quota(
         }
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail=f"已达到当前套餐「{PLAN_CATALOG.get(sub.plan_key, {}).get('name', sub.plan_key)}」的{labels[metric]}（{used}/{limit}），请前往「套餐与用量」升级套餐或调整配额。",
+            detail=f"已达到当前套餐「{_lookup_plan(sub.plan_key).get('name', sub.plan_key)}」的{labels[metric]}（{used}/{limit}），请前往「套餐与用量」升级套餐或调整配额。",
         )
 
 
@@ -204,7 +297,7 @@ def get_billing_summary(db: Session) -> dict:
     """Return full SaaS billing dashboard payload: plan, live meters, 14-day usage breakdown, and catalog."""
     now = datetime.now(timezone.utc)
     sub = get_or_create_subscription(db)
-    plan = PLAN_CATALOG.get(sub.plan_key, PLAN_CATALOG["pro"])
+    plan = _lookup_plan(sub.plan_key)
     limits = _effective_limits(sub)
     usage = _compute_live_usage(db, now)
 
@@ -330,7 +423,7 @@ def update_subscription(
     old_plan = sub.plan_key
 
     if plan_key is not None:
-        if plan_key not in PLAN_CATALOG:
+        if not _is_valid_plan(plan_key):
             raise ValueError(f"未知套餐类型：{plan_key}")
         sub.plan_key = plan_key
     if billing_cycle is not None:
@@ -378,3 +471,100 @@ def update_subscription(
     db.commit()
     db.refresh(sub)
     return get_billing_summary(db)
+
+
+def verify_stripe_webhook_signature(raw_body: bytes, sig_header: str, webhook_secret: str, *, tolerance_seconds: int = 300) -> None:
+    """Verify official Stripe-Signature header (`t=<ts>,v1=<hex_hmac_sha256>`) in constant time."""
+    if not webhook_secret.strip():
+        raise ValueError("未配置 STRIPE_WEBHOOK_SECRET，无法校验 Stripe Webhook 签名")
+    if not sig_header:
+        raise ValueError("缺少 Stripe-Signature 请求头")
+
+    timestamp_str = ""
+    signatures: list[str] = []
+    for part in sig_header.split(","):
+        k, _, v = part.strip().partition("=")
+        if k == "t":
+            timestamp_str = v
+        elif k == "v1" and v:
+            signatures.append(v)
+
+    if not timestamp_str or not signatures:
+        raise ValueError("Stripe-Signature 格式无效")
+    try:
+        ts = int(timestamp_str)
+    except ValueError as exc:
+        raise ValueError("Stripe-Signature 时间戳无效") from exc
+
+    if abs(int(time.time()) - ts) > tolerance_seconds:
+        raise ValueError("Stripe Webhook 时间戳已过期（防重放拦截）")
+
+    signed_payload = f"{timestamp_str}.".encode("utf-8") + raw_body
+    expected = hmac.new(webhook_secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    if not any(hmac.compare_digest(expected, s) for s in signatures):
+        raise ValueError("Stripe Webhook 签名校验失败")
+
+
+def process_stripe_webhook_event(db: Session, event: dict) -> dict:
+    """Apply Stripe subscription lifecycle event idempotently to target WorkspaceSubscription."""
+    event_type = str(event.get("type") or "")
+    obj = (event.get("data") or {}).get("object") or {}
+    metadata = obj.get("metadata") or {}
+    tenant_id = str(metadata.get("tenant_id") or "").strip()
+    workspace_id = str(metadata.get("workspace_id") or "").strip()
+    plan_key = str(metadata.get("plan_key") or "").strip().lower()
+
+    if not tenant_id or not workspace_id:
+        return {"handled": False, "reason": "missing tenant_id/workspace_id metadata", "event_type": event_type}
+
+    with tenant_context(db, tenant_id=tenant_id, workspace_id=workspace_id):
+        sub = get_or_create_subscription(db)
+        old_plan = sub.plan_key
+        old_status = sub.status
+
+        if event_type in {"checkout.session.completed", "customer.subscription.updated"}:
+            if plan_key and _is_valid_plan(plan_key):
+                sub.plan_key = plan_key
+            stripe_status = str(obj.get("status") or "active").lower()
+            if stripe_status in {"active", "complete", "paid"}:
+                sub.status = "ACTIVE"
+            elif stripe_status == "trialing":
+                sub.status = "TRIAL"
+            elif stripe_status in {"past_due", "unpaid"}:
+                sub.status = "PAST_DUE"
+            sub.enforce_hard_limits = True
+            sub.updated_by = "stripe-webhook"
+        elif event_type == "invoice.payment_failed":
+            sub.status = "PAST_DUE"
+            sub.updated_by = "stripe-webhook"
+        elif event_type == "customer.subscription.deleted":
+            sub.status = "CANCELED"
+            sub.plan_key = "starter"
+            sub.enforce_hard_limits = True
+            sub.updated_by = "stripe-webhook"
+        else:
+            return {"handled": False, "event_type": event_type}
+
+        db.add(
+            OutboxEvent(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                event_type=f"billing.{event_type}",
+                aggregate_type="workspace_subscription",
+                aggregate_id=sub.id,
+                payload={
+                    "old_plan": old_plan,
+                    "new_plan": sub.plan_key,
+                    "old_status": old_status,
+                    "new_status": sub.status,
+                },
+            )
+        )
+        db.commit()
+        return {
+            "handled": True,
+            "event_type": event_type,
+            "workspace_id": workspace_id,
+            "plan_key": sub.plan_key,
+            "status": sub.status,
+        }

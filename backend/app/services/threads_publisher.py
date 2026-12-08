@@ -6,14 +6,17 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.coordination import coordination
 from app.models.account import Account
 from app.models.candidate import Candidate
 from app.models.case import CaseElement, CaseUsageLog, ReferenceCase
+from app.models.jobs import AsyncJob, OutboxEvent
 from app.models.publish import PublishTask
+from app.services.object_storage import resolve_public_image_url
 
 GRAPH_BASE_URL = "https://graph.threads.net"
 PROFILE_FIELDS = "id,username,name,threads_profile_picture_url,threads_biography,is_verified"
@@ -31,29 +34,19 @@ def sanitize_error_message(message: str) -> str:
     cleaned = _BEARER_RE.sub(r"\1***", cleaned)
     return cleaned
 
-# In-memory circuit breaker registry for P0 single-process monolith (Redis in P1)
-_ACCOUNT_CIRCUIT_OPEN_UNTIL: dict[str, datetime] = {}
-
-
 def reset_circuit_breakers() -> None:
-    _ACCOUNT_CIRCUIT_OPEN_UNTIL.clear()
+    coordination.reset_circuit_breakers()
 
 
 def get_account_circuit_open_until(account_id: str, now: datetime | None = None) -> datetime | None:
-    """Return the active circuit-breaker expiry timestamp for an account, or None if healthy."""
-    open_until = _ACCOUNT_CIRCUIT_OPEN_UNTIL.get(account_id)
-    if open_until is None:
-        return None
-    ref_now = now or datetime.now(timezone.utc)
-    if ref_now >= open_until:
-        return None
-    return open_until
+    """Return the active circuit-breaker expiry timestamp for an account (Redis-shared when enabled)."""
+    return coordination.get_circuit_open_until(account_id, now=now)
 
 
 def _raise_safe_graph_error(resp: httpx.Response) -> None:
     if resp.is_success:
         return
-    if resp.status_code == 429:
+    if resp.status_code == 429 or resp.status_code >= 500:
         resp.raise_for_status()
     try:
         err = resp.json().get("error", {})
@@ -182,23 +175,36 @@ def _as_utc(dt: datetime) -> datetime:
 
 
 def _check_account_rate_limit(db: Session, account_id: str, now: datetime) -> None:
-    open_until = _ACCOUNT_CIRCUIT_OPEN_UNTIL.get(account_id)
+    open_until = coordination.get_circuit_open_until(account_id, now=now)
     if open_until is not None and now < open_until:
         raise RuntimeError(f"账号 {account_id} 处于 429 熔断期，暂停发布直至 {open_until.isoformat()}")
 
-    cutoff = now - timedelta(hours=24)
-    published_last_24h = (
-        db.scalar(
-            select(func.count(PublishTask.id)).where(
-                PublishTask.account_id == account_id,
-                PublishTask.status.in_(["PUBLISHED", "DELETED"]),
-                PublishTask.published_at >= cutoff,
-            )
-        )
-        or 0
-    )
+    published_last_24h = coordination.get_account_publishes_last_24h(db, account_id, now=now)
     if published_last_24h >= DAILY_ACCOUNT_QUOTA:
         raise RuntimeError(f"账号 {account_id} 已达 24 小时内部发布配额上限 ({published_last_24h}/{DAILY_ACCOUNT_QUOTA})")
+
+
+def claim_publish_task(
+    db: Session,
+    task_id: str,
+    *,
+    worker_id: str,
+    now: datetime | None = None,
+) -> bool:
+    """Atomically transition PublishTask from SCHEDULED/RETRY_WAIT -> CLAIMED (zero duplicate publish across workers)."""
+    ref_now = now or datetime.now(timezone.utc)
+    claimed_id = db.execute(
+        update(PublishTask)
+        .where(
+            PublishTask.id == task_id,
+            PublishTask.status.in_(("SCHEDULED", "RETRY_WAIT")),
+            PublishTask.is_deleted.is_(False),
+        )
+        .values(status="CLAIMED", locked_by=worker_id, locked_at=ref_now)
+        .returning(PublishTask.id)
+    ).scalar_one_or_none()
+    db.commit()
+    return claimed_id is not None
 
 
 def refresh_token_if_needed(
@@ -343,11 +349,26 @@ def execute_publish_task(
     http_client: httpx.Client | None = None,
     now: datetime | None = None,
     retry_backoff_seconds: float | None = None,
+    worker_id: str | None = None,
+    defer_retries: bool = False,
 ) -> PublishTask:
-    """Execute Threads Official Graph API two-step publish lifecycle (PRD-v5.1 SCHED-4~SCHED-7)."""
+    """Execute Threads Official Graph API two-step publish lifecycle with atomic state transitions.
+
+    State machine: SCHEDULED/RETRY_WAIT --claim--> CLAIMED --> CONTAINER_CREATED --> PUBLISHED
+    When `defer_retries=True` (async worker mode), transient failures transition to RETRY_WAIT
+    and enqueue a delayed retry job in the same DB transaction with ZERO `time.sleep`.
+    """
 
     now = now or datetime.now(timezone.utc)
     use_dry_run = settings.threads_publish_dry_run if dry_run is None else dry_run
+    eff_worker = worker_id or f"sync-{uuid.uuid4().hex[:8]}"
+
+    # Platform global publish kill switch (§2.12)
+    from app.services.platform_ops import is_global_publish_kill_switch_enabled
+
+    ks_enabled, ks_reason = is_global_publish_kill_switch_enabled(db)
+    if ks_enabled:
+        raise ValueError(f"平台全局发布急停开关已启用，暂停全部发布任务：{ks_reason or '紧急维护中'}")
 
     task = db.get(PublishTask, task_id)
     if task is None:
@@ -357,6 +378,9 @@ def execute_publish_task(
     if task.is_deleted or task.status == "DELETED":
         raise ValueError("该帖子已被人工删除（ENGAGE-5），禁止重新发布")
 
+    if task.status == "CANCELED":
+        raise ValueError("该发布任务已取消（CANCELED），不可执行")
+
     # SCHED-5: Idempotency guard — never double-publish an already published task
     if task.status == "PUBLISHED" or task.threads_post_id:
         return task
@@ -365,9 +389,28 @@ def execute_publish_task(
     if task.latest_publish_at is not None and now > _as_utc(task.latest_publish_at):
         task.status = "EXPIRED"
         task.error_message = f"已超过最晚发布时间 ({_as_utc(task.latest_publish_at).isoformat()})，按 SCHED-6 规则不补发"
+        db.add(
+            OutboxEvent(
+                tenant_id=task.tenant_id,
+                workspace_id=task.workspace_id,
+                event_type="publish.expired",
+                aggregate_type="publish_task",
+                aggregate_id=task.id,
+                payload={"task_id": task.id, "account_id": task.account_id},
+            )
+        )
         db.commit()
         db.refresh(task)
         return task
+
+    # Atomic claim guard: if another worker already claimed this task, exit safely without double-publishing
+    if task.status == "CLAIMED" and task.locked_by and task.locked_by != eff_worker:
+        return task
+    if task.status in {"SCHEDULED", "RETRY_WAIT"}:
+        if not claim_publish_task(db, task.id, worker_id=eff_worker, now=now):
+            db.refresh(task)
+            return task
+        db.refresh(task)
 
     cand = db.get(Candidate, task.candidate_id) if task.candidate_id else None
     if cand is None:
@@ -381,7 +424,7 @@ def execute_publish_task(
     if account is None:
         raise ValueError("关联 Threads Account 不存在")
 
-    max_attempts = max(1, int(task.max_retries or 3))
+    max_attempts = 1 if defer_retries else max(1, int(task.max_retries or 3))
     backoff_base = (0.0 if (use_dry_run or http_client is not None) else 0.5) if retry_backoff_seconds is None else retry_backoff_seconds
     last_error: str | None = None
     publish_step_attempted = bool(task.threads_container_id)
@@ -389,13 +432,14 @@ def execute_publish_task(
     for attempt in range(1, max_attempts + 1):
         try:
             # SCHED-5: Before retrying after a publish-step timeout/error, verify on Threads whether the post already landed
-            if attempt > 1 and publish_step_attempted and not use_dry_run:
+            if (attempt > 1 or task.retry_count > 0) and publish_step_attempted and not use_dry_run:
                 remote_post_id = _find_already_published_post_id(account, cand.body, http_client=http_client)
                 if remote_post_id:
                     task.threads_post_id = remote_post_id
                     task.status = "PUBLISHED"
                     task.published_at = now
                     task.error_message = None
+                    coordination.record_account_publish(account.id, now=now)
                     _record_usage_counts_cl19(db, cand, now, task=task)
                     from app.services.memory import record_post_memory
 
@@ -409,6 +453,21 @@ def execute_publish_task(
                         body=cand.body,
                         commit=False,
                     )
+                    db.add(
+                        OutboxEvent(
+                            tenant_id=task.tenant_id,
+                            workspace_id=task.workspace_id,
+                            event_type="publish.published",
+                            aggregate_type="publish_task",
+                            aggregate_id=task.id,
+                            payload={
+                                "task_id": task.id,
+                                "account_id": account.id,
+                                "threads_post_id": remote_post_id,
+                                "recovered_idempotently": True,
+                            },
+                        )
+                    )
                     db.commit()
                     db.refresh(task)
                     return task
@@ -416,16 +475,17 @@ def execute_publish_task(
             _check_account_rate_limit(db, account.id, now)
             refresh_token_if_needed(db, account, now=now, dry_run=use_dry_run, http_client=http_client)
 
-            task.status = "CREATING_CONTAINER"
-            db.flush()
-
             if use_dry_run:
                 container_id = f"dry_container_{uuid.uuid4().hex[:10]}"
+                task.threads_container_id = container_id
+                task.status = "CONTAINER_CREATED"
+                db.flush()
                 post_id = f"dry_post_{uuid.uuid4().hex[:10]}"
             else:
                 def _on_container_created(cid: str) -> None:
                     nonlocal publish_step_attempted
                     task.threads_container_id = cid
+                    task.status = "CONTAINER_CREATED"
                     publish_step_attempted = True
                     db.flush()
 
@@ -438,9 +498,9 @@ def execute_publish_task(
             task.status = "PUBLISHED"
             task.published_at = now
             task.error_message = None
+            coordination.record_account_publish(account.id, now=now)
 
             _record_usage_counts_cl19(db, cand, now, task=task)
-            # PRD-v5.1 MEM-2: Automatically record published post into account PostMemory
             from app.services.memory import record_post_memory
 
             record_post_memory(
@@ -453,29 +513,91 @@ def execute_publish_task(
                 body=cand.body,
                 commit=False,
             )
+            db.add(
+                OutboxEvent(
+                    tenant_id=task.tenant_id,
+                    workspace_id=task.workspace_id,
+                    event_type="publish.published",
+                    aggregate_type="publish_task",
+                    aggregate_id=task.id,
+                    payload={
+                        "task_id": task.id,
+                        "account_id": account.id,
+                        "threads_post_id": post_id,
+                    },
+                )
+            )
             db.commit()
             db.refresh(task)
             return task
         except httpx.HTTPStatusError as exc:
             status_code = exc.response.status_code
             if status_code == 429:
-                _ACCOUNT_CIRCUIT_OPEN_UNTIL[account.id] = now + timedelta(hours=CIRCUIT_BREAKER_HOURS)
+                coordination.open_circuit_breaker(
+                    account.id, open_until=now + timedelta(hours=CIRCUIT_BREAKER_HOURS), now=now
+                )
                 last_error = f"429 Too Many Requests: 账号已触发 {CIRCUIT_BREAKER_HOURS} 小时熔断"
                 break
-            if status_code >= 500 and attempt < max_attempts:
+            if status_code >= 500:
                 task.retry_count += 1
-                last_error = f"Threads API HTTP {status_code} (重试 {attempt}/{max_attempts})"
-                db.flush()
-                if backoff_base > 0:
-                    time.sleep(backoff_base * attempt)
-                continue
-            last_error = sanitize_error_message(f"Threads API HTTP {status_code}: {exc.response.text[:300]}")
+                last_error = f"Threads API HTTP {status_code} (重试 {task.retry_count}/{int(task.max_retries or 3)})"
+                if defer_retries and task.retry_count < int(task.max_retries or 3):
+                    delay_sec = 30 * (2 ** (task.retry_count - 1))
+                    task.status = "RETRY_WAIT"
+                    task.locked_by = None
+                    task.locked_at = None
+                    task.error_message = sanitize_error_message(last_error)
+                    db.add(
+                        AsyncJob(
+                            tenant_id=task.tenant_id,
+                            workspace_id=task.workspace_id,
+                            job_type="publish",
+                            status="RETRY_WAIT",
+                            stage="retry_wait",
+                            payload={"publish_task_id": task.id, "dry_run": use_dry_run},
+                            run_after=now + timedelta(seconds=delay_sec),
+                            attempts=task.retry_count,
+                            max_attempts=int(task.max_retries or 3),
+                        )
+                    )
+                    db.commit()
+                    db.refresh(task)
+                    return task
+                if not defer_retries and attempt < max_attempts:
+                    db.flush()
+                    if backoff_base > 0:
+                        time.sleep(backoff_base * attempt)
+                    continue
+            else:
+                last_error = sanitize_error_message(f"Threads API HTTP {status_code}: {exc.response.text[:300]}")
             break
         except httpx.RequestError as exc:
             task.retry_count += 1
-            last_error = sanitize_error_message(f"网络临时故障 ({exc}) [第 {attempt}/{max_attempts} 次]")
+            last_error = sanitize_error_message(f"网络临时故障 ({exc}) [第 {task.retry_count} 次]")
+            if defer_retries and task.retry_count < int(task.max_retries or 3):
+                delay_sec = 30 * (2 ** (task.retry_count - 1))
+                task.status = "RETRY_WAIT"
+                task.locked_by = None
+                task.locked_at = None
+                task.error_message = last_error
+                db.add(
+                    AsyncJob(
+                        tenant_id=task.tenant_id,
+                        workspace_id=task.workspace_id,
+                        job_type="publish",
+                        status="RETRY_WAIT",
+                        stage="retry_wait",
+                        payload={"publish_task_id": task.id, "dry_run": use_dry_run},
+                        run_after=now + timedelta(seconds=delay_sec),
+                        attempts=task.retry_count,
+                        max_attempts=int(task.max_retries or 3),
+                    )
+                )
+                db.commit()
+                db.refresh(task)
+                return task
             db.flush()
-            if attempt < max_attempts:
+            if not defer_retries and attempt < max_attempts:
                 if backoff_base > 0:
                     time.sleep(backoff_base * attempt)
                 continue
@@ -485,7 +607,19 @@ def execute_publish_task(
             break
 
     task.status = "FAILED"
+    task.locked_by = None
+    task.locked_at = None
     task.error_message = sanitize_error_message(last_error or "发布失败")
+    db.add(
+        OutboxEvent(
+            tenant_id=task.tenant_id,
+            workspace_id=task.workspace_id,
+            event_type="publish.failed",
+            aggregate_type="publish_task",
+            aggregate_id=task.id,
+            payload={"task_id": task.id, "account_id": account.id, "error": task.error_message},
+        )
+    )
     db.commit()
     db.refresh(task)
     return task
@@ -501,15 +635,16 @@ def _publish_via_graph_api(
     client = http_client or httpx.Client(timeout=45.0)
     close_after = http_client is None
     try:
-        # Step 2: Create media/text container
-        media_type = "IMAGE" if (cand.rendered_asset_url and cand.rendered_asset_url.startswith("http")) else "TEXT"
+        # Step 2: Create media/text container — resolve signed public HTTPS image URL so chat/profile PNGs publish as IMAGE!
+        public_image_url = resolve_public_image_url(cand.rendered_asset_url)
+        media_type = "IMAGE" if public_image_url else "TEXT"
         payload: dict[str, str] = {
             "media_type": media_type,
             "text": cand.body,
             "access_token": account.oauth_access_token,
         }
-        if media_type == "IMAGE" and cand.rendered_asset_url:
-            payload["image_url"] = cand.rendered_asset_url
+        if media_type == "IMAGE" and public_image_url:
+            payload["image_url"] = public_image_url
 
         create_resp = client.post(f"{GRAPH_BASE_URL}/v1.0/me/threads", data=payload)
         _raise_safe_graph_error(create_resp)
@@ -529,7 +664,8 @@ def _publish_via_graph_api(
                 break
             if st == "ERROR":
                 raise RuntimeError(f"Threads container {container_id} failed processing")
-            time.sleep(0.5)
+            if http_client is None:
+                time.sleep(0.5)
 
         # Step 4: Publish container
         pub_resp = client.post(

@@ -6,10 +6,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from app.api.v1 import platform_ops
 from app.api.v1.router import api_router
 from app.core.config import settings, validate_production_security
+from app.core.observability import ObservabilityMiddleware, configure_structured_logging
 from app.core.security import require_auth
 from app.services.scheduler import scheduler
+
+configure_structured_logging(json_output=settings.structured_json_logs)
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -51,14 +55,24 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(ObservabilityMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.get_cors_origins(),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-CSRF-Token"],
-    expose_headers=["X-Total-Count"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-API-Key",
+        "X-CSRF-Token",
+        "X-Workspace-Id",
+        "Idempotency-Key",
+        "X-Platform-Admin-Key",
+        "X-Platform-Staff-Email",
+    ],
+    expose_headers=["X-Total-Count", "X-Request-ID"],
 )
 
 assets_dir = Path(settings.rendered_assets_dir)
@@ -66,6 +80,7 @@ assets_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
 app.include_router(api_router)
+app.include_router(platform_ops.router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["system"])

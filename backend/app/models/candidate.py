@@ -5,6 +5,7 @@ from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, Str
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
+from app.core.tenancy import TenantScoped
 from app.models.types import JSONBCompat
 
 
@@ -16,10 +17,11 @@ def new_uuid() -> str:
     return str(uuid.uuid4())
 
 
-class Candidate(Base):
+class Candidate(TenantScoped, Base):
     __tablename__ = "candidates"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_uuid)
+    created_by_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     account_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("accounts.id"), nullable=True)
     persona_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("personas.id"), nullable=True)
     genre: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -39,6 +41,7 @@ class Candidate(Base):
     ai_flavor_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     gate_report: Mapped[dict | None] = mapped_column(JSONBCompat, nullable=True)
     brand_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    prompt_template_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     version_history: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
     brand_substitution_check: Mapped[dict | None] = mapped_column(JSONBCompat, nullable=True)
     review_status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING_REVIEW")
