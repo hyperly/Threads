@@ -1,18 +1,27 @@
-import { toApiError } from "@/lib/api/errors";
+import {
+  API_BASE,
+  apiClient,
+  unwrapOpenApi,
+  unwrapOpenApiPaged,
+  type ApiPaths,
+  type ApiSchemas,
+  type PagedResult,
+} from "@/lib/api/client";
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8000";
+export { API_BASE, apiClient, type ApiPaths, type ApiSchemas, type PagedResult };
 
 export interface RuntimeModeInfo {
   publish_dry_run: boolean;
   llm_live: boolean;
+  auth_enabled?: boolean;
   environment: string;
   app_version: string;
   default_brand_id: string;
   default_market: string;
 }
 
-export function fetchRuntimeMode(): Promise<RuntimeModeInfo> {
-  return apiFetch<RuntimeModeInfo>("/api/v1/system/runtime-mode");
+export async function fetchRuntimeMode(): Promise<RuntimeModeInfo> {
+  return unwrapOpenApi<RuntimeModeInfo>(await apiClient.GET("/api/v1/system/runtime-mode"));
 }
 
 export interface BrandItem {
@@ -480,20 +489,26 @@ export const REJECTION_CATEGORIES = [
   "其他",
 ] as const;
 
+/**
+ * Thin compatibility adapter powered by `openapi-fetch` (`apiClient.request`).
+ * Eliminates raw `window.fetch` calls while keeping all existing helper signatures stable.
+ */
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-    cache: "no-store",
+  const method = (init?.method ?? "GET").toUpperCase();
+  const parsedBody =
+    typeof init?.body === "string" && init.body.length > 0
+      ? (JSON.parse(init.body) as unknown)
+      : undefined;
+  const req = apiClient.request as unknown as (
+    method: string,
+    url: string,
+    options?: Record<string, unknown>,
+  ) => Promise<{ data?: unknown; error?: unknown; response: Response }>;
+  const result = await req(method, path, {
+    ...(parsedBody !== undefined ? { body: parsedBody } : {}),
+    ...(init?.headers ? { headers: init.headers } : {}),
   });
-  if (!res.ok) {
-    throw await toApiError(res);
-  }
-  return res.json() as Promise<T>;
+  return unwrapOpenApi<T>(result);
 }
 
 // Auth & RBAC Users (SEC-01)
@@ -518,35 +533,31 @@ export interface TeamUserItem {
   created_at: string;
 }
 
-export function fetchAuthStatus(): Promise<AuthStatus> {
-  return apiFetch<AuthStatus>("/api/v1/auth/me");
+export async function fetchAuthStatus(): Promise<AuthStatus> {
+  return unwrapOpenApi<AuthStatus>(await apiClient.GET("/api/v1/auth/me"));
 }
 
-export function loginAdmin(username: string, password: string): Promise<AuthStatus> {
-  return apiFetch<AuthStatus>("/api/v1/auth/login", {
-    method: "POST",
-    body: JSON.stringify({ username, password }),
-  });
+export async function loginAdmin(username: string, password: string): Promise<AuthStatus> {
+  return unwrapOpenApi<AuthStatus>(
+    await apiClient.POST("/api/v1/auth/login", { body: { username, password } }),
+  );
 }
 
-export function logoutAdmin(): Promise<{ authenticated: boolean }> {
-  return apiFetch<{ authenticated: boolean }>("/api/v1/auth/logout", {
-    method: "POST",
-  });
+export async function logoutAdmin(): Promise<{ authenticated: boolean }> {
+  return unwrapOpenApi<{ authenticated: boolean }>(await apiClient.POST("/api/v1/auth/logout"));
 }
 
-export function changeOwnPassword(payload: {
+export async function changeOwnPassword(payload: {
   current_password: string;
   new_password: string;
 }): Promise<{ updated: boolean }> {
-  return apiFetch<{ updated: boolean }>("/api/v1/auth/change-password", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  return unwrapOpenApi<{ updated: boolean }>(
+    await apiClient.POST("/api/v1/auth/change-password", { body: payload }),
+  );
 }
 
-export function fetchUsers(): Promise<TeamUserItem[]> {
-  return apiFetch<TeamUserItem[]>("/api/v1/users");
+export async function fetchUsers(): Promise<TeamUserItem[]> {
+  return unwrapOpenApi<TeamUserItem[]>(await apiClient.GET("/api/v1/users"));
 }
 
 export function createUser(payload: {
@@ -582,9 +593,9 @@ export function deleteUser(userId: string): Promise<{ deleted: boolean; user_id:
   });
 }
 
-// Brands / Personas / Accounts
-export function fetchBrands(): Promise<BrandItem[]> {
-  return apiFetch<BrandItem[]>("/api/v1/brands");
+// Brands / Personas / Accounts (typed via openapi-fetch)
+export async function fetchBrands(): Promise<BrandItem[]> {
+  return unwrapOpenApi<BrandItem[]>(await apiClient.GET("/api/v1/brands"));
 }
 
 export function createBrand(payload: Record<string, unknown>): Promise<BrandItem> {
@@ -601,18 +612,24 @@ export function updateBrand(brandId: string, payload: Record<string, unknown>): 
   });
 }
 
-export function fetchBrandVersions(brandId: string): Promise<BrandVersionItem[]> {
-  return apiFetch<BrandVersionItem[]>(`/api/v1/brands/${brandId}/versions`);
+export async function fetchBrandVersions(brandId: string): Promise<BrandVersionItem[]> {
+  return unwrapOpenApi<BrandVersionItem[]>(
+    await apiClient.GET("/api/v1/brands/{brand_id}/versions", {
+      params: { path: { brand_id: brandId } },
+    }),
+  );
 }
 
-export function rollbackBrandVersion(brandId: string, version: number): Promise<BrandItem> {
-  return apiFetch<BrandItem>(`/api/v1/brands/${brandId}/rollback/${version}`, {
-    method: "POST",
-  });
+export async function rollbackBrandVersion(brandId: string, version: number): Promise<BrandItem> {
+  return unwrapOpenApi<BrandItem>(
+    await apiClient.POST("/api/v1/brands/{brand_id}/rollback/{target_version}", {
+      params: { path: { brand_id: brandId, target_version: version } },
+    }),
+  );
 }
 
-export function fetchMarkets(): Promise<MarketPackItem[]> {
-  return apiFetch<MarketPackItem[]>("/api/v1/markets");
+export async function fetchMarkets(): Promise<MarketPackItem[]> {
+  return unwrapOpenApi<MarketPackItem[]>(await apiClient.GET("/api/v1/markets"));
 }
 
 export function upsertMarketPack(marketId: string, payload: MarketPackItem): Promise<MarketPackItem> {
@@ -631,8 +648,8 @@ export function deleteMarketPack(marketId: string): Promise<{ deleted: boolean; 
   );
 }
 
-export function fetchMetaAppConfig(): Promise<MetaAppConfigItem> {
-  return apiFetch<MetaAppConfigItem>("/api/v1/test-api/config");
+export async function fetchMetaAppConfig(): Promise<MetaAppConfigItem> {
+  return unwrapOpenApi<MetaAppConfigItem>(await apiClient.GET("/api/v1/test-api/config"));
 }
 
 export function updateMetaAppConfig(payload: {
@@ -658,9 +675,12 @@ export function runApiSelfTest(payload: {
   });
 }
 
-export function fetchSelfTestLogs(accountId?: string): Promise<ApiSelfTestLogItem[]> {
-  const qs = accountId ? `?account_id=${encodeURIComponent(accountId)}` : "";
-  return apiFetch<ApiSelfTestLogItem[]>(`/api/v1/test-api/logs${qs}`);
+export async function fetchSelfTestLogs(accountId?: string): Promise<ApiSelfTestLogItem[]> {
+  return unwrapOpenApi<ApiSelfTestLogItem[]>(
+    await apiClient.GET("/api/v1/test-api/logs", {
+      params: { query: accountId ? { account_id: accountId } : undefined },
+    }),
+  );
 }
 
 export function generateVariants(params: {
@@ -748,9 +768,12 @@ export function deletePersona(personaId: string): Promise<{ deleted: boolean; pe
   });
 }
 
-export function fetchAccounts(status?: "ACTIVE" | "SUSPENDED" | "CHALLENGE"): Promise<AccountItem[]> {
-  const qs = status ? `?status=${status}` : "";
-  return apiFetch<AccountItem[]>(`/api/v1/accounts${qs}`);
+export async function fetchAccounts(status?: "ACTIVE" | "SUSPENDED" | "CHALLENGE"): Promise<AccountItem[]> {
+  return unwrapOpenApi<AccountItem[]>(
+    await apiClient.GET("/api/v1/accounts", {
+      params: { query: status ? { status } : undefined },
+    }),
+  );
 }
 
 export function createAccount(payload: {
@@ -808,18 +831,42 @@ export function deleteAccount(accountId: string): Promise<{ deleted: boolean; ac
   });
 }
 
-// Cases & Admission
-export function fetchCases(params?: {
+// Cases & Admission (typed via openapi-fetch with X-Total-Count server pagination)
+export async function fetchCasesPaged(params?: {
   status?: string;
   usage_scope?: string;
   valence?: string;
+  q?: string;
+  offset?: number;
+  limit?: number;
+}): Promise<PagedResult<ReferenceCaseItem>> {
+  const offset = params?.offset ?? 0;
+  const limit = params?.limit ?? 200;
+  const result = await apiClient.GET("/api/v1/cases", {
+    params: {
+      query: {
+        status: params?.status || undefined,
+        usage_scope: params?.usage_scope || undefined,
+        valence: params?.valence || undefined,
+        q: params?.q?.trim() || undefined,
+        offset,
+        limit,
+      },
+    },
+  });
+  return unwrapOpenApiPaged<ReferenceCaseItem>(result, offset, limit);
+}
+
+export async function fetchCases(params?: {
+  status?: string;
+  usage_scope?: string;
+  valence?: string;
+  q?: string;
+  offset?: number;
+  limit?: number;
 }): Promise<ReferenceCaseItem[]> {
-  const sp = new URLSearchParams();
-  if (params?.status) sp.set("status", params.status);
-  if (params?.usage_scope) sp.set("usage_scope", params.usage_scope);
-  if (params?.valence) sp.set("valence", params.valence);
-  const qs = sp.toString();
-  return apiFetch<ReferenceCaseItem[]>(`/api/v1/cases${qs ? `?${qs}` : ""}`);
+  const paged = await fetchCasesPaged(params);
+  return paged.items;
 }
 
 export function checkCaseCL1(payload: Record<string, unknown>): Promise<CL1CheckResult> {
@@ -1273,19 +1320,34 @@ export interface OverviewDashboard {
   top_posts_by_views: PublishedPostAnalyticsItem[];
 }
 
-export function fetchOverviewDashboard(trendDays: 7 | 30 = 7): Promise<OverviewDashboard> {
-  return apiFetch<OverviewDashboard>(`/api/v1/overview?trend_days=${trendDays}`);
+export async function fetchOverviewDashboard(trendDays: 7 | 30 = 7): Promise<OverviewDashboard> {
+  return unwrapOpenApi<OverviewDashboard>(
+    await apiClient.GET("/api/v1/overview", { params: { query: { trend_days: trendDays } } }),
+  );
 }
 
-export function fetchPublishedPostsAnalytics(params?: {
+export async function fetchPublishedPostsAnalytics(params?: {
   account_id?: string;
+  post_type?: string;
+  q?: string;
   sort_by?: "views" | "engagement" | "published_at";
+  offset?: number;
+  limit?: number;
 }): Promise<PublishedPostsAnalyticsResponse> {
-  const sp = new URLSearchParams();
-  if (params?.account_id) sp.set("account_id", params.account_id);
-  if (params?.sort_by) sp.set("sort_by", params.sort_by);
-  const qs = sp.toString();
-  return apiFetch<PublishedPostsAnalyticsResponse>(`/api/v1/analytics/posts${qs ? `?${qs}` : ""}`);
+  return unwrapOpenApi<PublishedPostsAnalyticsResponse>(
+    await apiClient.GET("/api/v1/analytics/posts", {
+      params: {
+        query: {
+          account_id: params?.account_id || undefined,
+          post_type: params?.post_type || undefined,
+          q: params?.q?.trim() || undefined,
+          sort_by: params?.sort_by || "views",
+          offset: params?.offset ?? 0,
+          limit: params?.limit ?? 50,
+        },
+      },
+    }),
+  );
 }
 
 export function fetchDailyFollowers(accountId?: string): Promise<DailyFollowerItem[]> {
@@ -1346,44 +1408,72 @@ export interface InboxCommentItem extends PostCommentItem {
   post_genre: string;
 }
 
-export function fetchInboxComments(params?: {
+export async function fetchInboxComments(params?: {
   status?: string;
   account_id?: string;
   only_skepticism?: boolean;
   limit?: number;
 }): Promise<InboxCommentItem[]> {
-  const sp = new URLSearchParams();
-  if (params?.status) sp.set("status", params.status);
-  if (params?.account_id) sp.set("account_id", params.account_id);
-  if (params?.only_skepticism) sp.set("only_skepticism", "true");
-  if (params?.limit) sp.set("limit", String(params.limit));
-  const qs = sp.toString();
-  return apiFetch<InboxCommentItem[]>(`/api/v1/engage/comments${qs ? `?${qs}` : ""}`);
+  return unwrapOpenApi<InboxCommentItem[]>(
+    await apiClient.GET("/api/v1/engage/comments", {
+      params: {
+        query: {
+          status: params?.status || undefined,
+          account_id: params?.account_id || undefined,
+          only_skepticism: params?.only_skepticism || undefined,
+          limit: params?.limit,
+        },
+      },
+    }),
+  );
 }
 
-export function ignoreComment(commentId: string): Promise<PostCommentItem> {
-  return apiFetch<PostCommentItem>(`/api/v1/engage/comments/${commentId}/ignore`, {
-    method: "POST",
-  });
+export async function ignoreComment(commentId: string): Promise<PostCommentItem> {
+  return unwrapOpenApi<PostCommentItem>(
+    await apiClient.POST("/api/v1/engage/comments/{comment_id}/ignore", {
+      params: { path: { comment_id: commentId } },
+    }),
+  );
 }
 
-export function fetchAllCandidates(params?: {
+export async function fetchCandidatesPaged(params?: {
   review_status?: string;
   post_type?: string;
   genre?: string;
   account_id?: string;
   q?: string;
+  offset?: number;
+  limit?: number;
+}): Promise<PagedResult<CandidateSummary>> {
+  const offset = params?.offset ?? 0;
+  const limit = params?.limit ?? 50;
+  const result = await apiClient.GET("/api/v1/candidates", {
+    params: {
+      query: {
+        review_status: params?.review_status || undefined,
+        post_type: params?.post_type || undefined,
+        genre: params?.genre || undefined,
+        account_id: params?.account_id || undefined,
+        q: params?.q?.trim() || undefined,
+        offset,
+        limit,
+      },
+    },
+  });
+  return unwrapOpenApiPaged<CandidateSummary>(result, offset, limit);
+}
+
+export async function fetchAllCandidates(params?: {
+  review_status?: string;
+  post_type?: string;
+  genre?: string;
+  account_id?: string;
+  q?: string;
+  offset?: number;
   limit?: number;
 }): Promise<CandidateSummary[]> {
-  const sp = new URLSearchParams();
-  if (params?.review_status) sp.set("review_status", params.review_status);
-  if (params?.post_type) sp.set("post_type", params.post_type);
-  if (params?.genre) sp.set("genre", params.genre);
-  if (params?.account_id) sp.set("account_id", params.account_id);
-  if (params?.q) sp.set("q", params.q);
-  if (params?.limit) sp.set("limit", String(params.limit));
-  const qs = sp.toString();
-  return apiFetch<CandidateSummary[]>(`/api/v1/candidates${qs ? `?${qs}` : ""}`);
+  const paged = await fetchCandidatesPaged(params);
+  return paged.items;
 }
 
 export function fetchPostComments(publishTaskId: string): Promise<PostCommentItem[]> {
@@ -1418,4 +1508,187 @@ export function deletePublishedPost(
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+// --- Unified Audit Logs ---
+export type AuditCategory = "case" | "brand" | "publish" | "selftest" | "user";
+
+export interface AuditLogItem {
+  id: string;
+  category: AuditCategory;
+  action: string;
+  status: "success" | "warning" | "error" | "info";
+  target: string;
+  operator: string;
+  summary: string;
+  detail: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AuditLogsResponse {
+  total: number;
+  counts_by_category: Record<string, number>;
+  items: AuditLogItem[];
+}
+
+export async function fetchAuditLogs(params?: {
+  category?: "all" | AuditCategory;
+  q?: string;
+  limit?: number;
+}): Promise<AuditLogsResponse> {
+  return unwrapOpenApi<AuditLogsResponse>(
+    await apiClient.GET("/api/v1/audit/logs", {
+      params: {
+        query: {
+          category: params?.category && params.category !== "all" ? params.category : undefined,
+          q: params?.q?.trim() || undefined,
+          limit: params?.limit,
+        },
+      },
+    }),
+  );
+}
+
+// --- Threads OAuth 2.0 One-Click Connect Wizard ---
+export interface OAuthPreflightStatus {
+  app_name: string;
+  app_id_configured: boolean;
+  app_secret_configured: boolean;
+  redirect_uri: string;
+  redirect_uri_is_https: boolean;
+  required_scopes: string[];
+  dry_run_mode: boolean;
+  ready_for_live_oauth: boolean;
+  missing_items: string[];
+}
+
+export interface OAuthStartResponse {
+  authorize_url: string;
+  state: string;
+  expires_in_seconds: number;
+  redirect_uri: string;
+  scopes: string[];
+}
+
+export interface OAuthMockCompleteResponse {
+  account_id: string;
+  handle: string;
+  display_name: string;
+  mode: string;
+  token_expires_in_days: number;
+}
+
+export function fetchThreadsOAuthStatus(): Promise<OAuthPreflightStatus> {
+  return apiFetch<OAuthPreflightStatus>("/api/v1/oauth/threads/status");
+}
+
+export function startThreadsOAuth(payload: {
+  account_id?: string | null;
+  brand_id?: string | null;
+  role?: "日常号" | "PR号";
+  timezone?: string;
+  schedule_config?: ScheduleConfigItem;
+}): Promise<OAuthStartResponse> {
+  return apiFetch<OAuthStartResponse>("/api/v1/oauth/threads/start", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function mockCompleteThreadsOAuth(payload: {
+  handle: string;
+  display_name?: string;
+  account_id?: string | null;
+  brand_id?: string | null;
+  role?: "日常号" | "PR号";
+  timezone?: string;
+  schedule_config?: ScheduleConfigItem;
+}): Promise<OAuthMockCompleteResponse> {
+  return apiFetch<OAuthMockCompleteResponse>("/api/v1/oauth/threads/mock-complete", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+// --- SaaS Billing & Quota Metering ---
+export interface BillingMeterItem {
+  key: string;
+  label: string;
+  unit: string;
+  used: number;
+  limit: number;
+  percent: number;
+  status: "ok" | "warning" | "exceeded";
+}
+
+export interface BillingDailyUsagePoint {
+  date: string;
+  llm_generations: number;
+  published_posts: number;
+}
+
+export interface BillingPlanTier {
+  plan_key: "starter" | "pro" | "enterprise";
+  name: string;
+  tagline: string;
+  monthly_price_usd: number;
+  yearly_price_usd: number;
+  llm_generations_limit: number;
+  accounts_limit: number;
+  published_posts_limit: number;
+  members_limit: number;
+  features: string[];
+}
+
+export interface BillingSummaryResponse {
+  subscription: {
+    id: string;
+    plan_key: "starter" | "pro" | "enterprise";
+    plan_name: string;
+    billing_cycle: "monthly" | "yearly";
+    status: string;
+    price_usd_per_month: number;
+    enforce_hard_limits: boolean;
+    custom_llm_quota: number | null;
+    custom_accounts_limit: number | null;
+    custom_publish_quota: number | null;
+    custom_members_limit: number | null;
+    billing_email: string;
+    cycle_started_at: string;
+    cycle_renews_at: string;
+    updated_by: string;
+    updated_at: string;
+  };
+  meters: BillingMeterItem[];
+  scheduled_pending_count: number;
+  llm_runtime: {
+    provider: string;
+    model: string;
+    estimated_tokens_month: number;
+    estimated_llm_cost_usd: number;
+  };
+  daily_usage: BillingDailyUsagePoint[];
+  plans: BillingPlanTier[];
+}
+
+export async function fetchBillingSummary(): Promise<BillingSummaryResponse> {
+  return unwrapOpenApi<BillingSummaryResponse>(await apiClient.GET("/api/v1/billing/summary"));
+}
+
+export async function updateBillingSubscription(payload: {
+  plan_key?: "starter" | "pro" | "enterprise";
+  billing_cycle?: "monthly" | "yearly";
+  enforce_hard_limits?: boolean;
+  billing_email?: string;
+  custom_llm_quota?: number | null;
+  custom_accounts_limit?: number | null;
+  custom_publish_quota?: number | null;
+  custom_members_limit?: number | null;
+  clear_custom_overrides?: boolean;
+}): Promise<BillingSummaryResponse> {
+  return unwrapOpenApi<BillingSummaryResponse>(
+    await apiClient.PUT("/api/v1/billing/subscription", {
+      body: { ...payload, clear_custom_overrides: payload.clear_custom_overrides ?? false },
+    }),
+  );
 }

@@ -164,7 +164,11 @@ def require_auth(request: Request, db: Session = Depends(get_db)) -> AuthUser:
         return AuthUser(id="local-dev", username="local-dev", display_name="本地运营", role="admin")
 
     path = request.url.path
-    if path.startswith("/api/v1/auth/") or path in {"/health", "/api/v1/system/runtime-mode"}:
+    if path.startswith("/api/v1/auth/") or path in {
+        "/health",
+        "/api/v1/system/runtime-mode",
+        "/api/v1/oauth/threads/callback",
+    }:
         user = resolve_session_user(request, db)
         return user or AuthUser(id="public", username="public", display_name="访客", role="operator")
 

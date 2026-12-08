@@ -6,6 +6,7 @@ import { Toaster } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { LocaleProvider } from "@/lib/i18n/locale";
 import { ThemeProvider } from "@/lib/theme/theme";
+import { WorkspaceProvider } from "@/lib/workspace/workspace";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = React.useState(
@@ -24,12 +25,14 @@ export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <ThemeProvider>
       <LocaleProvider>
-        <QueryClientProvider client={queryClient}>
-          <TooltipProvider delayDuration={200}>
-            {children}
-            <Toaster richColors position="top-right" closeButton duration={4000} />
-          </TooltipProvider>
-        </QueryClientProvider>
+        <WorkspaceProvider>
+          <QueryClientProvider client={queryClient}>
+            <TooltipProvider delayDuration={200}>
+              {children}
+              <Toaster richColors position="top-right" closeButton duration={4000} />
+            </TooltipProvider>
+          </QueryClientProvider>
+        </WorkspaceProvider>
       </LocaleProvider>
     </ThemeProvider>
   );

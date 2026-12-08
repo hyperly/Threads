@@ -115,19 +115,27 @@ def get_overview_endpoint(
 @router.get("/analytics/posts", response_model=PublishedPostsAnalyticsResponse)
 def list_published_posts_analytics_endpoint(
     account_id: str | None = Query(default=None),
+    post_type: str | None = Query(default=None),
+    q: str | None = Query(default=None),
     sort_by: str = Query(default="views"),
     recent_window: int = Query(default=30, ge=5, le=200),
     min_samples: int = Query(default=5, ge=1, le=30),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=500),
     db: Session = Depends(get_db),
 ) -> PublishedPostsAnalyticsResponse:
-    """PG-10 / DATA-3~DATA-6：已发布帖子列表，默认按浏览量降序，含同帖龄相对本号中位数倍数。"""
+    """PG-10 / DATA-3~DATA-6：已发布帖子列表，默认按浏览量降序，支持筛选与服务端分页。"""
 
     return get_published_posts_analytics(
         db,
         account_id=account_id,
+        post_type=post_type,
+        q=q,
         sort_by=sort_by,
         recent_window=recent_window,
         min_samples=min_samples,
+        offset=offset,
+        limit=limit,
     )
 
 

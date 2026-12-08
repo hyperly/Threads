@@ -1,6 +1,6 @@
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -15,6 +15,7 @@ from app.schemas.generation import (
     GenerationVariantsRequest,
 )
 from app.services.assembly import build_generation_plan
+from app.services.billing import enforce_workspace_quota
 from app.services.generation_service import execute_generation_plan, generate_multiple_variants
 
 router = APIRouter(tags=["generations-and-candidates"])
@@ -44,6 +45,7 @@ def run_generation(
 ) -> GenerationExecuteResponse:
     """根据组装计划调用大模型与渲染器，输出 Candidate 并自动过四层门禁。"""
 
+    enforce_workspace_quota(db, "llm_generations", increment=1)
     try:
         return execute_generation_plan(db, req)
     except ValueError as exc:
@@ -72,6 +74,7 @@ def generate_variants(
 ) -> dict:
     """PRD-v5.1 GEN-5: 一次生成 2–3 个不同变体并全部过 QC 门禁。"""
 
+    enforce_workspace_quota(db, "llm_generations", increment=max(1, int(req.variant_count or 1)))
     try:
         variants = generate_multiple_variants(db, req)
         return {"variant_count": len(variants), "variants": variants}
@@ -109,27 +112,40 @@ def list_pending_candidates(
 
 @router.get("/candidates", response_model=list[CandidateOut])
 def list_all_candidates(
+    response: Response,
     review_status: str | None = Query(default=None),
     post_type: str | None = Query(default=None),
     genre: str | None = Query(default=None),
     account_id: str | None = Query(default=None),
     q: str | None = Query(default=None),
-    limit: int = Query(default=100, ge=1, le=300),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db),
 ) -> list[Candidate]:
-    """稿件库：查询全部候选稿件（待审 / 需修改 / 已通过 / 已打回），支持多维筛选与关键词搜索。"""
+    """稿件库：查询全部候选稿件（待审 / 需修改 / 已通过 / 已打回），支持多维筛选、关键词搜索与服务端分页。"""
 
-    stmt = select(Candidate).order_by(Candidate.created_at.desc())
+    filters = []
     if review_status:
         statuses = [s.strip() for s in review_status.split(",") if s.strip()]
         if statuses:
-            stmt = stmt.where(Candidate.review_status.in_(statuses))
+            filters.append(Candidate.review_status.in_(statuses))
     if post_type:
-        stmt = stmt.where(Candidate.post_type == post_type)
+        filters.append(Candidate.post_type == post_type)
     if genre:
-        stmt = stmt.where(Candidate.genre == genre)
+        filters.append(Candidate.genre == genre)
     if account_id:
-        stmt = stmt.where(Candidate.account_id == account_id)
+        filters.append(Candidate.account_id == account_id)
     if q and q.strip():
-        stmt = stmt.where(Candidate.body.ilike(f"%{q.strip()}%"))
-    return list(db.scalars(stmt.limit(limit)).all())
+        filters.append(Candidate.body.ilike(f"%{q.strip()}%"))
+
+    total = db.scalar(select(func.count(Candidate.id)).where(*filters)) or 0
+    response.headers["X-Total-Count"] = str(total)
+
+    stmt = (
+        select(Candidate)
+        .where(*filters)
+        .order_by(Candidate.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    return list(db.scalars(stmt).all())

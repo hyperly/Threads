@@ -48,6 +48,7 @@ import {
 import { errorMessage } from "@/lib/api/errors";
 import { POST_TYPE_META, PUBLISH_STATUS } from "@/lib/dictionaries/status";
 import { formatGenre } from "@/lib/dictionaries/terms";
+import { useLocale } from "@/lib/i18n/locale";
 import { cn } from "@/lib/utils";
 
 const MIN_GAP_MINUTES = 120;
@@ -282,6 +283,7 @@ function DroppableCell({
 }
 
 export default function ScheduleView() {
+  const { t } = useLocale();
   const [viewMode, setViewMode] = React.useState<"calendar" | "list">("calendar");
   const [calendar, setCalendar] = React.useState<PublishCalendarResponse | null>(null);
   const [tasks, setTasks] = React.useState<PublishTaskDetail[]>([]);
@@ -579,9 +581,12 @@ export default function ScheduleView() {
     <main className="space-y-5 p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-white p-5 shadow-sm">
         <div>
-          <h1 className="text-lg font-bold text-foreground">排期日历</h1>
+          <h1 className="text-lg font-bold text-foreground">{t("排期日历", "Schedule Calendar")}</h1>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            按账号本地时区归日展示未来 7 天排期（同时显示账号本地时间与查看者本地时间），支持拖动改期、键盘移动、2 小时最小间隔冲突提示及 5 秒撤销取消。
+            {t(
+              "按账号本地时区归日展示未来 7 天排期（同时显示账号本地时间与查看者本地时间），支持拖动改期、键盘移动、2 小时最小间隔冲突提示及 5 秒撤销取消。",
+              "7-day per-account timezone swimlanes with drag & keyboard reschedule, 2h min-gap warnings, and 5s undo cancel.",
+            )}
           </p>
         </div>
 
@@ -596,7 +601,7 @@ export default function ScheduleView() {
               )}
             >
               <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
-              泳道日历
+              {t("泳道日历", "Swimlanes")}
             </button>
             <button
               type="button"
@@ -607,12 +612,12 @@ export default function ScheduleView() {
               )}
             >
               <List className="h-3.5 w-3.5" aria-hidden="true" />
-              完整列表 ({visibleListTasks.length})
+              {t(`完整列表 (${visibleListTasks.length})`, `All Tasks (${visibleListTasks.length})`)}
             </button>
           </div>
           <Button variant="outline" size="sm" onClick={() => void loadData()} disabled={loading}>
             <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} aria-hidden="true" />
-            刷新
+            {t("刷新", "Refresh")}
           </Button>
         </div>
       </div>

@@ -24,6 +24,7 @@ import {
   upsertMarketPack,
 } from "@/lib/api";
 import { errorMessage } from "@/lib/api/errors";
+import { useLocale } from "@/lib/i18n/locale";
 
 function ChipEditorCard({
   title,
@@ -118,6 +119,7 @@ function ChipEditorCard({
 
 export default function InsertionsView() {
   const queryClient = useQueryClient();
+  const { t } = useLocale();
   const [selectedBrandId, setSelectedBrandId] = useState("");
   const [approvedAliases, setApprovedAliases] = useState<string[]>([]);
   const [forbiddenPatterns, setForbiddenPatterns] = useState<string[]>([]);
@@ -216,16 +218,19 @@ export default function InsertionsView() {
         <div>
           <h1 className="flex items-center gap-2 text-xl font-bold text-foreground">
             <MessageSquareQuote className="h-5 w-5 text-accent-pr" aria-hidden="true" />
-            植入语料与词库管理
+            {t("植入语料与词库管理", "Insertion Lexicon & Guardrails")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            集中维护品牌的自然隐晦称呼、禁止来源句式、营销禁用词以及对应市场的观众质疑触发词
+            {t(
+              "集中维护品牌的自然隐晦称呼、禁止来源句式、营销禁用词以及对应市场的观众质疑触发词",
+              "Manage natural brand aliases, forbidden patterns, banned ad phrases, and market skepticism keywords",
+            )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <select
-            aria-label="选择品牌"
+            aria-label={t("选择品牌", "Select brand")}
             value={selectedBrandId}
             onChange={(e) => setSelectedBrandId(e.target.value)}
             className="h-9 rounded-md border border-border bg-white px-3 text-xs"
@@ -237,11 +242,11 @@ export default function InsertionsView() {
             ))}
           </select>
           <Button variant="outline" size="sm" asChild>
-            <Link href="/brand">完整品牌与市场配置 →</Link>
+            <Link href="/brand">{t("完整品牌与市场配置 →", "Full Brand & Market →")}</Link>
           </Button>
           <Button size="sm" onClick={() => void handleSaveBrandLexicon()} disabled={savingBrand || !activeBrand}>
             <Save className="h-4 w-4" aria-hidden="true" />
-            {savingBrand ? "保存中…" : "保存品牌语料"}
+            {savingBrand ? t("保存中…", "Saving…") : t("保存品牌语料", "Save Lexicon")}
           </Button>
         </div>
       </div>

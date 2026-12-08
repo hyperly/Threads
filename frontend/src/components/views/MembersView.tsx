@@ -35,6 +35,7 @@ import {
   UserRole,
 } from "@/lib/api";
 import { errorMessage } from "@/lib/api/errors";
+import { useLocale } from "@/lib/i18n/locale";
 
 const ROLE_CARDS: Array<{
   role: UserRole;
@@ -104,6 +105,7 @@ function fmtDate(iso: string | null) {
 
 export default function MembersView() {
   const queryClient = useQueryClient();
+  const { t } = useLocale();
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<TeamUserItem | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<TeamUserItem | null>(null);
@@ -213,20 +215,23 @@ export default function MembersView() {
         <div>
           <h1 className="flex items-center gap-2 text-xl font-bold text-foreground">
             <UserCog className="h-5 w-5 text-primary" aria-hidden="true" />
-            成员与角色权限（RBAC）
+            {t("成员与角色权限（RBAC）", "Members & Roles (RBAC)")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            按管理员 / 审核员 / 运营划分团队权限，保护账号凭据安全与对外发帖审批门禁
+            {t(
+              "按管理员 / 审核员 / 运营划分团队权限，保护账号凭据安全与对外发帖审批门禁",
+              "Assign admin, reviewer, and operator roles to protect credentials and publishing gates",
+            )}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
             <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} aria-hidden="true" />
-            刷新
+            {t("刷新", "Refresh")}
           </Button>
           <Button size="sm" onClick={openCreate}>
             <Plus className="h-4 w-4" aria-hidden="true" />
-            新建成员
+            {t("新建成员", "Add Member")}
           </Button>
         </div>
       </div>

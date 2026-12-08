@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import * as Dialog from "@radix-ui/react-dialog";
 import { flexRender, type SortingState } from "@tanstack/react-table";
 import {
@@ -44,8 +45,10 @@ import {
 } from "recharts";
 
 import { ConfirmDialog } from "@/components/biz/ConfirmDialog";
+import { PaginationBar } from "@/components/biz/PaginationBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useLocale } from "@/lib/i18n/locale";
 import {
   checkMemoryContradictions,
   ContradictionCheckResult,
@@ -126,17 +129,30 @@ export default function AnalyticsView({
   inboxMode?: boolean;
 }) {
   const queryClient = useQueryClient();
+  const { locale, t } = useLocale();
   const [tab, setTab] = useState<TabKey>(initialTab);
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  // Posts tab state
+  // Posts tab state (server-paginated + virtualized)
   const [postSearch, setPostSearch] = useState("");
+  const [debouncedPostSearch, setDebouncedPostSearch] = useState("");
   const [postTypeFilter, setPostTypeFilter] = useState("");
+  const [postOffset, setPostOffset] = useState(0);
+  const [postLimit, setPostLimit] = useState(50);
   const [sorting, setSorting] = useState<SortingState>([{ id: "views", desc: true }]);
   const [activePost, setActivePost] = useState<PublishedPostAnalyticsItem | null>(null);
   const [deleteReason, setDeleteReason] = useState("");
   const [confirmDeletePost, setConfirmDeletePost] = useState<PublishedPostAnalyticsItem | null>(null);
+  const postsScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedPostSearch(postSearch.trim());
+      setPostOffset(0);
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [postSearch]);
 
   // Followers tab state
   const [followerCountInput, setFollowerCountInput] = useState("");
@@ -168,11 +184,15 @@ export default function AnalyticsView({
     isFetching: postsFetching,
     refetch: refetchPosts,
   } = useQuery({
-    queryKey: ["analytics-posts", selectedAccountId],
+    queryKey: ["analytics-posts", selectedAccountId, postTypeFilter, debouncedPostSearch, postOffset, postLimit],
     queryFn: () =>
       fetchPublishedPostsAnalytics({
         account_id: selectedAccountId || undefined,
+        post_type: postTypeFilter || undefined,
+        q: debouncedPostSearch || undefined,
         sort_by: "views",
+        offset: postOffset,
+        limit: postLimit,
       }),
     staleTime: 30_000,
   });
@@ -195,23 +215,14 @@ export default function AnalyticsView({
     staleTime: 30_000,
   });
 
-  const filteredPosts = useMemo(() => {
-    const q = postSearch.trim().toLowerCase();
-    return (postsData?.items ?? []).filter((p) => {
-      if (postTypeFilter && p.post_type !== postTypeFilter) return false;
-      if (q) {
-        const hay = `${p.body} ${p.account_handle} ${p.genre}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [postsData, postSearch, postTypeFilter]);
+  const filteredPosts = postsData?.items ?? [];
+  const totalPosts = postsData?.total_posts ?? 0;
 
   const columns = useMemo<LegacyColumnDef<PublishedPostAnalyticsItem>[]>(
     () => [
       {
         accessorKey: "body",
-        header: "帖子内容",
+        header: t("帖子内容", "Post"),
         enableSorting: false,
         cell: ({ row }) => {
           const p = row.original;
@@ -222,16 +233,18 @@ export default function AnalyticsView({
                   {fmtHandle(p.account_handle)}
                 </span>
                 <Badge tone={p.post_type === "PR贴" ? "pr" : "muted"}>
-                  {p.post_type === "PR贴" ? "PR 贴" : "日常贴"}
+                  {p.post_type === "PR贴" ? t("PR 贴", "PR") : t("日常贴", "Daily")}
                 </Badge>
                 {p.genre && (
                   <span className="text-xs text-muted-foreground">
-                    {GENRE_LABELS[p.genre] ?? p.genre}
+                    {locale === "en-US" ? p.genre : (GENRE_LABELS[p.genre] ?? p.genre)}
                   </span>
                 )}
-                {p.is_deleted && <Badge tone="danger">已删帖</Badge>}
+                {p.is_deleted && <Badge tone="danger">{t("已删帖", "Deleted")}</Badge>}
                 {p.skepticism_comments_count > 0 && (
-                  <Badge tone="warning">质疑 {p.skepticism_comments_count}</Badge>
+                  <Badge tone="warning">
+                    {t(`质疑 ${p.skepticism_comments_count}`, `Skeptical ${p.skepticism_comments_count}`)}
+                  </Badge>
                 )}
               </div>
               <p className="line-clamp-2 text-sm text-slate-700">{p.body}</p>
@@ -242,7 +255,7 @@ export default function AnalyticsView({
       {
         id: "views",
         accessorFn: (row) => row.views ?? -1,
-        header: "浏览量",
+        header: t("浏览量", "Views"),
         cell: ({ row }) => (
           <span className="font-mono text-sm font-bold text-primary">
             {row.original.views !== null ? row.original.views.toLocaleString() : "-"}
@@ -251,7 +264,7 @@ export default function AnalyticsView({
       },
       {
         accessorKey: "engagement",
-        header: "互动数",
+        header: t("互动数", "Engagement"),
         cell: ({ row }) => (
           <span className="font-mono text-sm text-foreground">
             {row.original.engagement.toLocaleString()}
@@ -261,7 +274,7 @@ export default function AnalyticsView({
       {
         id: "engagement_rate",
         accessorFn: (row) => row.engagement_rate ?? -1,
-        header: "互动率",
+        header: t("互动率", "Eng. Rate"),
         cell: ({ row }) => (
           <span className="font-mono text-xs text-muted-foreground">
             {fmtPct(row.original.engagement_rate)}
@@ -271,13 +284,13 @@ export default function AnalyticsView({
       {
         id: "views_median_ratio",
         accessorFn: (row) => row.views_median_ratio ?? -1,
-        header: "相对本号中位数",
+        header: t("相对本号中位数", "vs Account Median"),
         cell: ({ row }) => {
           const r = row.original.views_median_ratio;
-          if (r === null) return <Badge tone="muted">样本不足</Badge>;
+          if (r === null) return <Badge tone="muted">{t("样本不足", "Low sample")}</Badge>;
           return (
             <Badge tone={r >= 1.5 ? "success" : r >= 0.8 ? "info" : "warning"}>
-              {r}x 中位数
+              {r}x {t("中位数", "median")}
             </Badge>
           );
         },
@@ -285,7 +298,7 @@ export default function AnalyticsView({
       {
         id: "published_at",
         accessorFn: (row) => (row.published_at ? new Date(row.published_at).getTime() : 0),
-        header: "发布时间",
+        header: t("发布时间", "Published"),
         cell: ({ row }) => (
           <span className="whitespace-nowrap font-mono text-xs text-muted-foreground">
             {fmtDateTime(row.original.published_at)}
@@ -305,12 +318,12 @@ export default function AnalyticsView({
               setDeleteReason("");
             }}
           >
-            详情
+            {t("详情", "Detail")}
           </Button>
         ),
       },
     ],
-    [],
+    [locale, t],
   );
 
   const table = useLegacyTable({
@@ -321,6 +334,20 @@ export default function AnalyticsView({
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
   });
+
+  const tableRows = table.getRowModel().rows;
+  const postsVirtualizer = useVirtualizer({
+    count: tableRows.length,
+    getScrollElement: () => postsScrollRef.current,
+    estimateSize: () => 86,
+    overscan: 8,
+  });
+  const virtualPostRows = postsVirtualizer.getVirtualItems();
+  const postsPadTop = virtualPostRows.length > 0 ? virtualPostRows[0].start : 0;
+  const postsPadBottom =
+    virtualPostRows.length > 0
+      ? postsVirtualizer.getTotalSize() - virtualPostRows[virtualPostRows.length - 1].end
+      : 0;
 
   const followerChartData = useMemo(() => {
     return [...followers]
@@ -521,21 +548,27 @@ export default function AnalyticsView({
         <div>
           <h1 className="flex items-center gap-2 text-xl font-bold text-foreground">
             <BarChart3 className="h-5 w-5 text-primary" aria-hidden="true" />
-            数据与复盘
+            {t("数据与复盘", "Analytics & Insights")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            按浏览与相对中位数复盘已发帖子、追踪粉丝增长曲线、管理账号长期记忆并沉淀参考元素结论
+            {t(
+              "按浏览与相对中位数复盘已发帖子、追踪粉丝增长曲线、管理账号长期记忆并沉淀参考元素结论",
+              "Review post views & median ratios, track follower growth, manage account memory, and score elements",
+            )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <select
-            aria-label="筛选账号"
+            aria-label={t("筛选账号", "Filter account")}
             value={selectedAccountId}
-            onChange={(e) => setSelectedAccountId(e.target.value)}
+            onChange={(e) => {
+              setSelectedAccountId(e.target.value);
+              setPostOffset(0);
+            }}
             className="h-9 rounded-md border border-border bg-white px-3 text-xs text-foreground"
           >
-            <option value="">全部账号</option>
+            <option value="">{t("全部账号", "All Accounts")}</option>
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
                 {fmtHandle(a.handle)} ({a.display_name})
@@ -553,7 +586,7 @@ export default function AnalyticsView({
               className={`h-4 w-4 ${busyKey === "collect" ? "animate-spin" : ""}`}
               aria-hidden="true"
             />
-            {busyKey === "collect" ? "回收中…" : "拉取最新指标"}
+            {busyKey === "collect" ? t("回收中…", "Collecting…") : t("拉取最新指标", "Collect Insights")}
           </Button>
         </div>
       </div>
@@ -561,15 +594,15 @@ export default function AnalyticsView({
       {/* Sub-navigation Tabs */}
       <div
         role="tablist"
-        aria-label="数据复盘维度"
+        aria-label={t("数据复盘维度", "Analytics dimensions")}
         className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-white p-2 shadow-sm"
       >
         {(
           [
-            { key: "posts", label: "帖子表现", icon: TrendingUp },
-            { key: "followers", label: "粉丝增长", icon: Users },
-            { key: "memory", label: "账号记忆与一致性", icon: Brain },
-            { key: "elements", label: "参考元素复盘", icon: BookMarked },
+            { key: "posts", zh: "帖子表现", en: "Posts", icon: TrendingUp },
+            { key: "followers", zh: "粉丝增长", en: "Follower Growth", icon: Users },
+            { key: "memory", zh: "账号记忆与一致性", en: "Account Memory", icon: Brain },
+            { key: "elements", zh: "参考元素复盘", en: "Element Review", icon: BookMarked },
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -588,13 +621,13 @@ export default function AnalyticsView({
               }`}
             >
               <Icon className="h-4 w-4" aria-hidden="true" />
-              {item.label}
+              {t(item.zh, item.en)}
             </button>
           );
         })}
       </div>
 
-      {/* TAB 1: Posts Performance (TanStack Table) */}
+      {/* TAB 1: Posts Performance (TanStack Table + Virtual Scroll + Server Pagination) */}
       {tab === "posts" && (
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-white p-4 shadow-sm">
@@ -605,34 +638,42 @@ export default function AnalyticsView({
                   type="text"
                   value={postSearch}
                   onChange={(e) => setPostSearch(e.target.value)}
-                  placeholder="搜索已发帖正文或账号…"
-                  aria-label="搜索已发帖"
+                  placeholder={t("搜索已发帖正文或账号…", "Search published post body or account…")}
+                  aria-label={t("搜索已发帖", "Search posts")}
                   className="h-9 w-full rounded-md border border-border bg-white pl-9 pr-3 text-sm focus:border-primary focus:outline-none"
                 />
               </div>
               <select
-                aria-label="按帖子类型筛选"
+                aria-label={t("按帖子类型筛选", "Filter post type")}
                 value={postTypeFilter}
-                onChange={(e) => setPostTypeFilter(e.target.value)}
+                onChange={(e) => {
+                  setPostTypeFilter(e.target.value);
+                  setPostOffset(0);
+                }}
                 className="h-9 rounded-md border border-border bg-white px-3 text-xs"
               >
-                <option value="">全部类型</option>
-                <option value="日常贴">日常贴</option>
-                <option value="PR贴">PR 贴</option>
+                <option value="">{t("全部类型", "All Types")}</option>
+                <option value="日常贴">{t("日常贴", "Daily")}</option>
+                <option value="PR贴">{t("PR 贴", "PR Post")}</option>
               </select>
             </div>
             <div className="flex items-center gap-3 text-xs text-muted-foreground">
-              <span>共 {filteredPosts.length} 篇已发布帖子（点击列头可排序）</span>
+              <span>
+                {t(
+                  `共 ${totalPosts} 篇已发布帖子（点击列头可排序）`,
+                  `${totalPosts} published posts (click headers to sort)`,
+                )}
+              </span>
               <Button variant="ghost" size="sm" onClick={() => void refetchPosts()} disabled={postsFetching}>
-                刷新
+                {t("刷新", "Refresh")}
               </Button>
             </div>
           </div>
 
           <div className="overflow-hidden rounded-lg border border-border bg-white shadow-sm">
-            <div className="overflow-x-auto">
+            <div ref={postsScrollRef} className="max-h-[600px] overflow-auto">
               <table className="w-full text-left text-sm">
-                <thead className="border-b border-border bg-muted/70 text-xs text-muted-foreground">
+                <thead className="sticky top-0 z-10 border-b border-border bg-muted/95 text-xs text-muted-foreground backdrop-blur">
                   {table.getHeaderGroups().map((hg) => (
                     <tr key={hg.id}>
                       {hg.headers.map((header) => {
@@ -661,29 +702,61 @@ export default function AnalyticsView({
                   {postsLoading ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-10 text-center text-sm text-muted-foreground">
-                        正在加载帖子表现数据…
+                        {t("正在加载帖子表现数据…", "Loading published posts…")}
                       </td>
                     </tr>
-                  ) : table.getRowModel().rows.length === 0 ? (
+                  ) : tableRows.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-10 text-center text-sm text-muted-foreground">
-                        暂无已发布帖子数据。
+                        {t("暂无已发布帖子数据。", "No published posts found.")}
                       </td>
                     </tr>
                   ) : (
-                    table.getRowModel().rows.map((row) => (
-                      <tr key={row.id} className="hover:bg-muted/30">
-                        {row.getVisibleCells().map((cell) => (
-                          <td key={cell.id} className="px-4 py-3 align-top">
-                            {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                          </td>
-                        ))}
-                      </tr>
-                    ))
+                    <>
+                      {postsPadTop > 0 && (
+                        <tr>
+                          <td colSpan={7} style={{ height: `${postsPadTop}px` }} />
+                        </tr>
+                      )}
+                      {virtualPostRows.map((vRow) => {
+                        const row = tableRows[vRow.index];
+                        return (
+                          <tr
+                            key={row.id}
+                            data-index={vRow.index}
+                            ref={postsVirtualizer.measureElement}
+                            className="hover:bg-muted/30"
+                          >
+                            {row.getVisibleCells().map((cell) => (
+                              <td key={cell.id} className="px-4 py-3 align-top">
+                                {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                              </td>
+                            ))}
+                          </tr>
+                        );
+                      })}
+                      {postsPadBottom > 0 && (
+                        <tr>
+                          <td colSpan={7} style={{ height: `${postsPadBottom}px` }} />
+                        </tr>
+                      )}
+                    </>
                   )}
                 </tbody>
               </table>
             </div>
+
+            <PaginationBar
+              total={totalPosts}
+              offset={postOffset}
+              limit={postLimit}
+              loading={postsFetching}
+              onPageChange={setPostOffset}
+              onLimitChange={(next) => {
+                setPostLimit(next);
+                setPostOffset(0);
+              }}
+            />
           </div>
         </section>
       )}

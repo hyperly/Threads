@@ -47,6 +47,7 @@ import {
   recommendPublishSlot,
 } from "@/lib/api";
 import { errorMessage } from "@/lib/api/errors";
+import { useLocale } from "@/lib/i18n/locale";
 import { CANDIDATE_STATUS, POST_TYPE_META } from "@/lib/dictionaries/status";
 import { TERMS } from "@/lib/dictionaries/terms";
 import { cn } from "@/lib/utils";
@@ -85,6 +86,7 @@ const GENERATION_STAGES = [
 const RECENT_TOPICS_KEY = "threads_studio_recent_topics_v1";
 
 export default function StudioPage() {
+  const { t } = useLocale();
   const [brands, setBrands] = React.useState<BrandItem[]>([]);
   const [personas, setPersonas] = React.useState<PersonaItem[]>([]);
   const [accounts, setAccounts] = React.useState<AccountItem[]>([]);
@@ -344,17 +346,20 @@ export default function StudioPage() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-white p-5 shadow-sm">
         <div>
-          <h1 className="text-lg font-bold text-foreground">内容创作工作台</h1>
+          <h1 className="text-lg font-bold text-foreground">{t("内容创作工作台", "Content Studio")}</h1>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            左侧配置主题、人设与题材，右侧实时对比多个不同参考骨架的版本并一键送审或排期。
+            {t(
+              "左侧配置主题、人设与题材，右侧实时对比多个不同参考骨架的版本并一键送审或排期。",
+              "Configure topic, persona, and genre on the left; compare multi-variant drafts and send to review on the right.",
+            )}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" asChild>
-            <Link href="/review">前往待审核 →</Link>
+            <Link href="/review">{t("前往待审核 →", "Review Desk →")}</Link>
           </Button>
           <Button variant="outline" size="sm" asChild>
-            <Link href="/library/cases">浏览案例库</Link>
+            <Link href="/library/cases">{t("浏览案例库", "Case Library")}</Link>
           </Button>
         </div>
       </div>

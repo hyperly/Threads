@@ -27,6 +27,7 @@ import {
   updateMetaAppConfig,
 } from "@/lib/api";
 import { errorMessage } from "@/lib/api/errors";
+import { useLocale } from "@/lib/i18n/locale";
 
 const metaConfigSchema = z.object({
   app_name: z.string().min(1, "请填写应用名称"),
@@ -39,6 +40,7 @@ type MetaConfigValues = z.infer<typeof metaConfigSchema>;
 
 export default function IntegrationsView() {
   const queryClient = useQueryClient();
+  const { t } = useLocale();
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
   const [filterBySelected, setFilterBySelected] = useState(false);
   const [runningTest, setRunningTest] = useState<string | null>(null);
@@ -138,14 +140,17 @@ export default function IntegrationsView() {
         <div>
           <h1 className="flex items-center gap-2 text-xl font-bold text-foreground">
             <Plug className="h-5 w-5 text-primary" aria-hidden="true" />
-            集成与接口诊断
+            {t("集成与接口诊断", "Integrations & Diagnostics")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            配置 Meta Threads 开放平台应用凭据，一键检测账号授权连通性、发帖配额与演练发布链路
+            {t(
+              "配置 Meta Threads 开放平台应用凭据，一键检测账号授权连通性、发帖配额与演练发布链路",
+              "Configure Meta Threads App credentials and run token, quota, and dry-run publish self-tests",
+            )}
           </p>
         </div>
         <Button variant="outline" size="sm" asChild>
-          <Link href="/settings/accounts">前往账号管理 →</Link>
+          <Link href="/settings/accounts">{t("前往账号管理 →", "Manage Accounts →")}</Link>
         </Button>
       </div>
 

@@ -54,6 +54,7 @@ import {
 import { errorMessage } from "@/lib/api/errors";
 import { CANDIDATE_STATUS, POST_TYPE_META } from "@/lib/dictionaries/status";
 import { TERMS, formatEmbedCarrier, formatGenre } from "@/lib/dictionaries/terms";
+import { useLocale } from "@/lib/i18n/locale";
 import { cn } from "@/lib/utils";
 
 type QueueFilter = "all" | "pr" | "daily" | "blocked";
@@ -128,6 +129,7 @@ function CollapsibleSection({
 }
 
 export default function ReviewView() {
+  const { t } = useLocale();
   const [queue, setQueue] = React.useState<CandidateSummary[]>([]);
   const [accounts, setAccounts] = React.useState<AccountItem[]>([]);
   const [personas, setPersonas] = React.useState<PersonaItem[]>([]);
@@ -670,9 +672,9 @@ export default function ReviewView() {
               onChange={(e) => setSortBy(e.target.value as QueueSort)}
               className="rounded-md border border-border bg-white px-2.5 py-1.5 text-xs font-medium text-foreground"
             >
-              <option value="oldest">排序：等待最久</option>
-              <option value="newest">排序：最新生成</option>
-              <option value="ai_desc">排序：AI 味从高到低</option>
+              <option value="oldest">{t("排序：等待最久", "Sort: Oldest first")}</option>
+              <option value="newest">{t("排序：最新生成", "Sort: Newest first")}</option>
+              <option value="ai_desc">{t("排序：AI 味从高到低", "Sort: Highest AI score")}</option>
             </select>
           </div>
 
@@ -683,16 +685,19 @@ export default function ReviewView() {
                 size="sm"
                 onClick={() => setConfirmBatchOpen(true)}
                 disabled={actionLoading !== null}
-                title="仅批量通过全部质检通过、且无需核对产品功能的纯日常贴（PR 贴不支持批量）"
+                title={t(
+                  "仅批量通过全部质检通过、且无需核对产品功能的纯日常贴（PR 贴不支持批量）",
+                  "Batch approve QC-passed daily posts only (PR posts require manual review)",
+                )}
               >
                 <CheckCheck className="h-3.5 w-3.5 text-success" aria-hidden="true" />
-                批量通过日常贴 ({batchEligibleItems.length})
+                {t(`批量通过日常贴 (${batchEligibleItems.length})`, `Batch Approve Daily (${batchEligibleItems.length})`)}
               </Button>
             )}
 
-            <Button variant="ghost" size="sm" onClick={() => setShortcutsOpen(true)} title="键盘快捷键 (?)">
+            <Button variant="ghost" size="sm" onClick={() => setShortcutsOpen(true)} title={t("键盘快捷键 (?)", "Shortcuts (?)")}>
               <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">快捷键</span>
+              <span className="hidden sm:inline">{t("快捷键", "Shortcuts")}</span>
             </Button>
 
             <Button
@@ -705,11 +710,11 @@ export default function ReviewView() {
                 className={cn("h-3.5 w-3.5", actionLoading === "refresh" && "animate-spin")}
                 aria-hidden="true"
               />
-              刷新
+              {t("刷新", "Refresh")}
             </Button>
 
             <Button asChild size="sm">
-              <Link href="/studio">+ 新建创作</Link>
+              <Link href="/studio">{t("+ 新建创作", "+ New Draft")}</Link>
             </Button>
           </div>
         </div>

@@ -1,9 +1,9 @@
 import logging
 from datetime import date, datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
@@ -85,27 +85,51 @@ def submit_case(
 
 @router.get("", response_model=list[ReferenceCaseOut])
 def list_cases(
+    response: Response,
     usage_scope: str | None = Query(default=None),
     form: str | None = Query(default=None),
     valence: str | None = Query(default=None),
     insertion: str | None = Query(default=None),
     case_status: str | None = Query(default="ADMITTED", alias="status"),
+    q: str | None = Query(default=None),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=200, ge=1, le=500),
     db: Session = Depends(get_db),
 ) -> list[ReferenceCase]:
-    """案例检索列表（支持按 usage_scope, form, valence, insertion, status 筛选）。"""
+    """案例检索列表（支持按 usage_scope, form, valence, insertion, status, q 筛选与分页）。"""
 
-    stmt = select(ReferenceCase).options(selectinload(ReferenceCase.elements))
+    filters = []
     if case_status:
-        stmt = stmt.where(ReferenceCase.status == case_status)
+        filters.append(ReferenceCase.status == case_status)
     if usage_scope:
-        stmt = stmt.where(ReferenceCase.usage_scope == usage_scope)
+        filters.append(ReferenceCase.usage_scope == usage_scope)
     if form:
-        stmt = stmt.where(ReferenceCase.form == form)
+        filters.append(ReferenceCase.form == form)
     if valence:
-        stmt = stmt.where(ReferenceCase.valence == valence)
+        filters.append(ReferenceCase.valence == valence)
     if insertion:
-        stmt = stmt.where(ReferenceCase.insertion == insertion)
-    stmt = stmt.order_by(ReferenceCase.case_id.asc())
+        filters.append(ReferenceCase.insertion == insertion)
+    if q and q.strip():
+        pattern = f"%{q.strip()}%"
+        filters.append(
+            or_(
+                ReferenceCase.case_id.ilike(pattern),
+                ReferenceCase.title_zh.ilike(pattern),
+                ReferenceCase.author.ilike(pattern),
+            )
+        )
+
+    total = db.scalar(select(func.count(ReferenceCase.case_id)).where(*filters)) or 0
+    response.headers["X-Total-Count"] = str(total)
+
+    stmt = (
+        select(ReferenceCase)
+        .options(selectinload(ReferenceCase.elements))
+        .where(*filters)
+        .order_by(ReferenceCase.case_id.asc())
+        .offset(offset)
+        .limit(limit)
+    )
     return list(db.scalars(stmt).all())
 
 

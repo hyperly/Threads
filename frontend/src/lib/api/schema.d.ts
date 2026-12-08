@@ -132,6 +132,146 @@ export interface paths {
         patch: operations["update_user_api_v1_users__user_id__patch"];
         trace?: never;
     };
+    "/api/v1/audit/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Audit Logs
+         * @description 全站操作审计日志：聚合案例准入/编辑、品牌版本、发布/删帖、接口自检与成员管理记录。
+         */
+        get: operations["list_audit_logs_api_v1_audit_logs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/billing/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Billing Summary Endpoint
+         * @description 获取当前工作区套餐、当月 LLM/账号/发帖/成员用量统计与近 14 日用量曲线。
+         */
+        get: operations["get_billing_summary_endpoint_api_v1_billing_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/billing/subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Billing Subscription Endpoint
+         * @description 管理员切换套餐、计费周期、配额硬限流开关或自定义企业配额上限。
+         */
+        put: operations["update_billing_subscription_endpoint_api_v1_billing_subscription_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oauth/threads/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Threads Oauth Preflight
+         * @description 检查 Meta OAuth 一键绑定前置配置状态（App ID / Secret / HTTPS 回调 / 权限清单）。
+         */
+        get: operations["threads_oauth_preflight_api_v1_oauth_threads_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oauth/threads/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Threads Oauth Start
+         * @description 生成带防伪签名 state 的 Meta Threads OAuth 授权链接。
+         */
+        post: operations["threads_oauth_start_api_v1_oauth_threads_start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oauth/threads/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Threads Oauth Callback
+         * @description Meta Threads OAuth 回调端点：校验 state、换取 60 天长效 Token、写入账号并回跳前端。
+         */
+        get: operations["threads_oauth_callback_api_v1_oauth_threads_callback_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oauth/threads/mock-complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Threads Oauth Mock Complete
+         * @description 仅限演练模式（THREADS_PUBLISH_DRY_RUN=true）：模拟完成 OAuth 一键绑定体验。
+         */
+        post: operations["threads_oauth_mock_complete_api_v1_oauth_threads_mock_complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/check": {
         parameters: {
             query?: never;
@@ -161,7 +301,7 @@ export interface paths {
         };
         /**
          * List Cases
-         * @description 案例检索列表（支持按 usage_scope, form, valence, insertion, status 筛选）。
+         * @description 案例检索列表（支持按 usage_scope, form, valence, insertion, status, q 筛选与分页）。
          */
         get: operations["list_cases_api_v1_cases_get"];
         put?: never;
@@ -694,7 +834,7 @@ export interface paths {
         };
         /**
          * List All Candidates
-         * @description 稿件库：查询全部候选稿件（待审 / 需修改 / 已通过 / 已打回），支持多维筛选与关键词搜索。
+         * @description 稿件库：查询全部候选稿件（待审 / 需修改 / 已通过 / 已打回），支持多维筛选、关键词搜索与服务端分页。
          */
         get: operations["list_all_candidates_api_v1_candidates_get"];
         put?: never;
@@ -1042,7 +1182,7 @@ export interface paths {
         };
         /**
          * List Published Posts Analytics Endpoint
-         * @description PG-10 / DATA-3~DATA-6：已发布帖子列表，默认按浏览量降序，含同帖龄相对本号中位数倍数。
+         * @description PG-10 / DATA-3~DATA-6：已发布帖子列表，默认按浏览量降序，支持筛选与服务端分页。
          */
         get: operations["list_published_posts_analytics_endpoint_api_v1_analytics_posts_get"];
         put?: never;
@@ -1621,6 +1761,196 @@ export interface components {
              * @default false
              */
             allow_account_mismatch: boolean;
+        };
+        /** AuditLogItem */
+        AuditLogItem: {
+            /** Id */
+            id: string;
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "case" | "brand" | "publish" | "selftest" | "user";
+            /** Action */
+            action: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "success" | "warning" | "error" | "info";
+            /** Target */
+            target: string;
+            /** Operator */
+            operator: string;
+            /** Summary */
+            summary: string;
+            /** Detail */
+            detail?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** AuditLogsResponse */
+        AuditLogsResponse: {
+            /** Total */
+            total: number;
+            /** Counts By Category */
+            counts_by_category?: {
+                [key: string]: number;
+            };
+            /** Items */
+            items?: components["schemas"]["AuditLogItem"][];
+        };
+        /** BillingDailyUsagePoint */
+        BillingDailyUsagePoint: {
+            /** Date */
+            date: string;
+            /** Llm Generations */
+            llm_generations: number;
+            /** Published Posts */
+            published_posts: number;
+        };
+        /** BillingLlmRuntimeInfo */
+        BillingLlmRuntimeInfo: {
+            /** Provider */
+            provider: string;
+            /** Model */
+            model: string;
+            /** Estimated Tokens Month */
+            estimated_tokens_month: number;
+            /** Estimated Llm Cost Usd */
+            estimated_llm_cost_usd: number;
+        };
+        /** BillingMeterItem */
+        BillingMeterItem: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Unit */
+            unit: string;
+            /** Used */
+            used: number;
+            /** Limit */
+            limit: number;
+            /** Percent */
+            percent: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "warning" | "exceeded";
+        };
+        /** BillingPlanTier */
+        BillingPlanTier: {
+            /** Plan Key */
+            plan_key: string;
+            /** Name */
+            name: string;
+            /** Tagline */
+            tagline: string;
+            /** Monthly Price Usd */
+            monthly_price_usd: number;
+            /** Yearly Price Usd */
+            yearly_price_usd: number;
+            /** Llm Generations Limit */
+            llm_generations_limit: number;
+            /** Accounts Limit */
+            accounts_limit: number;
+            /** Published Posts Limit */
+            published_posts_limit: number;
+            /** Members Limit */
+            members_limit: number;
+            /** Features */
+            features: string[];
+        };
+        /** BillingSubscriptionOut */
+        BillingSubscriptionOut: {
+            /** Id */
+            id: string;
+            /** Plan Key */
+            plan_key: string;
+            /** Plan Name */
+            plan_name: string;
+            /**
+             * Billing Cycle
+             * @enum {string}
+             */
+            billing_cycle: "monthly" | "yearly";
+            /** Status */
+            status: string;
+            /** Price Usd Per Month */
+            price_usd_per_month: number;
+            /** Enforce Hard Limits */
+            enforce_hard_limits: boolean;
+            /** Custom Llm Quota */
+            custom_llm_quota?: number | null;
+            /** Custom Accounts Limit */
+            custom_accounts_limit?: number | null;
+            /** Custom Publish Quota */
+            custom_publish_quota?: number | null;
+            /** Custom Members Limit */
+            custom_members_limit?: number | null;
+            /** Billing Email */
+            billing_email: string;
+            /**
+             * Cycle Started At
+             * Format: date-time
+             */
+            cycle_started_at: string;
+            /**
+             * Cycle Renews At
+             * Format: date-time
+             */
+            cycle_renews_at: string;
+            /** Updated By */
+            updated_by: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** BillingSubscriptionUpdateRequest */
+        BillingSubscriptionUpdateRequest: {
+            /** Plan Key */
+            plan_key?: ("starter" | "pro" | "enterprise") | null;
+            /** Billing Cycle */
+            billing_cycle?: ("monthly" | "yearly") | null;
+            /** Enforce Hard Limits */
+            enforce_hard_limits?: boolean | null;
+            /** Billing Email */
+            billing_email?: string | null;
+            /** Custom Llm Quota */
+            custom_llm_quota?: number | null;
+            /** Custom Accounts Limit */
+            custom_accounts_limit?: number | null;
+            /** Custom Publish Quota */
+            custom_publish_quota?: number | null;
+            /** Custom Members Limit */
+            custom_members_limit?: number | null;
+            /**
+             * Clear Custom Overrides
+             * @default false
+             */
+            clear_custom_overrides: boolean;
+        };
+        /** BillingSummaryResponse */
+        BillingSummaryResponse: {
+            subscription: components["schemas"]["BillingSubscriptionOut"];
+            /** Meters */
+            meters: components["schemas"]["BillingMeterItem"][];
+            /** Scheduled Pending Count */
+            scheduled_pending_count: number;
+            llm_runtime: components["schemas"]["BillingLlmRuntimeInfo"];
+            /** Daily Usage */
+            daily_usage: components["schemas"]["BillingDailyUsagePoint"][];
+            /** Plans */
+            plans: components["schemas"]["BillingPlanTier"][];
         };
         /** BrandCreate */
         BrandCreate: {
@@ -2965,6 +3295,116 @@ export interface components {
             redirect_uri: string;
             /** Required Scopes */
             required_scopes?: string[];
+        };
+        /** OAuthMockCompleteRequest */
+        OAuthMockCompleteRequest: {
+            /** Handle */
+            handle: string;
+            /** Display Name */
+            display_name?: string | null;
+            /** Account Id */
+            account_id?: string | null;
+            /** Brand Id */
+            brand_id?: string | null;
+            /**
+             * Role
+             * @default 日常号
+             */
+            role: string;
+            /**
+             * Timezone
+             * @default America/New_York
+             */
+            timezone: string;
+            schedule_config?: components["schemas"]["OAuthScheduleConfig"] | null;
+        };
+        /** OAuthMockCompleteResponse */
+        OAuthMockCompleteResponse: {
+            /** Account Id */
+            account_id: string;
+            /** Handle */
+            handle: string;
+            /** Display Name */
+            display_name: string;
+            /** Mode */
+            mode: string;
+            /** Token Expires In Days */
+            token_expires_in_days: number;
+        };
+        /** OAuthPreflightResponse */
+        OAuthPreflightResponse: {
+            /** App Name */
+            app_name: string;
+            /** App Id Configured */
+            app_id_configured: boolean;
+            /** App Secret Configured */
+            app_secret_configured: boolean;
+            /** Redirect Uri */
+            redirect_uri: string;
+            /** Redirect Uri Is Https */
+            redirect_uri_is_https: boolean;
+            /** Required Scopes */
+            required_scopes: string[];
+            /** Dry Run Mode */
+            dry_run_mode: boolean;
+            /** Ready For Live Oauth */
+            ready_for_live_oauth: boolean;
+            /** Missing Items */
+            missing_items: string[];
+        };
+        /** OAuthScheduleConfig */
+        OAuthScheduleConfig: {
+            /**
+             * Posts Per Day
+             * @default 1
+             */
+            posts_per_day: number;
+            /**
+             * Window Start
+             * @default 19:00
+             */
+            window_start: string;
+            /**
+             * Window End
+             * @default 21:00
+             */
+            window_end: string;
+            /**
+             * Randomize In Window
+             * @default true
+             */
+            randomize_in_window: boolean;
+        };
+        /** OAuthStartRequest */
+        OAuthStartRequest: {
+            /** Account Id */
+            account_id?: string | null;
+            /** Brand Id */
+            brand_id?: string | null;
+            /**
+             * Role
+             * @default 日常号
+             */
+            role: string;
+            /**
+             * Timezone
+             * @default America/New_York
+             */
+            timezone: string;
+            schedule_config?: components["schemas"]["OAuthScheduleConfig"] | null;
+        };
+        /** OAuthStartResponse */
+        OAuthStartResponse: {
+            /** Authorize Url */
+            authorize_url: string;
+            /** State */
+            state: string;
+            /** Expires In Seconds */
+            expires_in_seconds: number;
+            /** Redirect Uri */
+            redirect_uri: string;
+            /** Scopes */
+            scopes: string[];
         };
         /** OverviewAccountHealth */
         OverviewAccountHealth: {
@@ -4443,6 +4883,212 @@ export interface operations {
             };
         };
     };
+    list_audit_logs_api_v1_audit_logs_get: {
+        parameters: {
+            query?: {
+                category?: "all" | "case" | "brand" | "publish" | "selftest" | "user";
+                q?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditLogsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_billing_summary_endpoint_api_v1_billing_summary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingSummaryResponse"];
+                };
+            };
+        };
+    };
+    update_billing_subscription_endpoint_api_v1_billing_subscription_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BillingSubscriptionUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingSummaryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    threads_oauth_preflight_api_v1_oauth_threads_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthPreflightResponse"];
+                };
+            };
+        };
+    };
+    threads_oauth_start_api_v1_oauth_threads_start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthStartRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthStartResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    threads_oauth_callback_api_v1_oauth_threads_callback_get: {
+        parameters: {
+            query?: {
+                code?: string | null;
+                state?: string | null;
+                error?: string | null;
+                error_description?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    threads_oauth_mock_complete_api_v1_oauth_threads_mock_complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthMockCompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthMockCompleteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     check_case_cl1_api_v1_cases_check_post: {
         parameters: {
             query?: {
@@ -4487,6 +5133,9 @@ export interface operations {
                 valence?: string | null;
                 insertion?: string | null;
                 status?: string | null;
+                q?: string | null;
+                offset?: number;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -5627,6 +6276,7 @@ export interface operations {
                 genre?: string | null;
                 account_id?: string | null;
                 q?: string | null;
+                offset?: number;
                 limit?: number;
             };
             header?: never;
@@ -6245,9 +6895,13 @@ export interface operations {
         parameters: {
             query?: {
                 account_id?: string | null;
+                post_type?: string | null;
+                q?: string | null;
                 sort_by?: string;
                 recent_window?: number;
                 min_samples?: number;
+                offset?: number;
+                limit?: number;
             };
             header?: never;
             path?: never;

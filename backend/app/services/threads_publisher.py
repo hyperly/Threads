@@ -21,13 +21,13 @@ DAILY_ACCOUNT_QUOTA = 50  # Architecture §3.6 internal safety cap (official is 
 CIRCUIT_BREAKER_HOURS = 2
 TOKEN_REFRESH_THRESHOLD_DAYS = 7  # PRD-v5.1 API-3: Auto-refresh within 7 days of expiry
 
-_TOKEN_QUERY_RE = re.compile(r"(access_token=)[^&\s'\"\\]+", re.IGNORECASE)
+_TOKEN_QUERY_RE = re.compile(r"(access_token|client_secret|code)=[^&\s'\"\\]+", re.IGNORECASE)
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE)
 
 
 def sanitize_error_message(message: str) -> str:
-    """Strip any access_token query params or Bearer tokens from error strings before logging/returning."""
-    cleaned = _TOKEN_QUERY_RE.sub(r"\1***", str(message))
+    """Strip any access_token / client_secret / code query params or Bearer tokens before logging/returning."""
+    cleaned = _TOKEN_QUERY_RE.sub(r"\1=***", str(message))
     cleaned = _BEARER_RE.sub(r"\1***", cleaned)
     return cleaned
 
@@ -65,6 +65,67 @@ def _raise_safe_graph_error(resp: httpx.Response) -> None:
         raise
     except Exception:
         raise RuntimeError(f"Threads Graph API HTTP {resp.status_code}: {resp.text[:200]}")
+
+
+def exchange_code_for_short_token(
+    code: str,
+    *,
+    app_id: str,
+    app_secret: str,
+    redirect_uri: str,
+    http_client: httpx.Client | None = None,
+) -> dict:
+    """Meta Threads OAuth Step 2: exchange authorization code for short-lived access token."""
+
+    client = http_client or httpx.Client(timeout=20.0)
+    close_after = http_client is None
+    try:
+        resp = client.post(
+            f"{GRAPH_BASE_URL}/oauth/access_token",
+            data={
+                "client_id": app_id,
+                "client_secret": app_secret,
+                "grant_type": "authorization_code",
+                "redirect_uri": redirect_uri,
+                "code": code,
+            },
+        )
+        _raise_safe_graph_error(resp)
+        return resp.json()
+    finally:
+        if close_after:
+            client.close()
+
+
+def exchange_short_for_long_token(
+    short_token: str,
+    *,
+    app_secret: str,
+    http_client: httpx.Client | None = None,
+) -> tuple[str, int]:
+    """Meta Threads OAuth Step 3: exchange short-lived token for 60-day long-lived token."""
+
+    client = http_client or httpx.Client(timeout=20.0)
+    close_after = http_client is None
+    try:
+        resp = client.get(
+            f"{GRAPH_BASE_URL}/access_token",
+            params={
+                "grant_type": "th_exchange_token",
+                "client_secret": app_secret,
+                "access_token": short_token,
+            },
+        )
+        _raise_safe_graph_error(resp)
+        data = resp.json()
+        long_token = str(data.get("access_token") or "").strip()
+        if not long_token:
+            raise RuntimeError("Threads OAuth 未返回有效的长效 access_token")
+        expires_in = int(data.get("expires_in") or 5184000)  # default 60 days
+        return long_token, expires_in
+    finally:
+        if close_after:
+            client.close()
 
 
 def verify_threads_profile(

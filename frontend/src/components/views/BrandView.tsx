@@ -19,10 +19,12 @@ import {
   upsertMarketPack,
 } from "@/lib/api";
 import { errorMessage } from "@/lib/api/errors";
+import { useLocale } from "@/lib/i18n/locale";
 
 type ActiveTab = "brand" | "market";
 
 export default function BrandsPage() {
+  const { t } = useLocale();
   const [activeTab, setActiveTab] = useState<ActiveTab>("brand");
   const [brands, setBrands] = useState<BrandItem[]>([]);
   const [markets, setMarkets] = useState<MarketPackItem[]>([]);
@@ -287,9 +289,12 @@ export default function BrandsPage() {
     <main className="space-y-6 p-6">
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-white p-5 shadow-sm">
         <div>
-          <h1 className="text-lg font-bold text-foreground">品牌与市场配置</h1>
+          <h1 className="text-lg font-bold text-foreground">{t("品牌与市场配置", "Brand & Market Packs")}</h1>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            品牌包与市场包解耦管理：切换品牌或拓展新市场只需维护对应配置，无需修改代码。
+            {t(
+              "品牌包与市场包解耦管理：切换品牌或拓展新市场只需维护对应配置，无需修改代码。",
+              "Decoupled brand and market packs: switch brands or expand markets via config without code changes.",
+            )}
           </p>
         </div>
 
@@ -303,7 +308,7 @@ export default function BrandsPage() {
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              品牌包配置 ({brands.length})
+              {t(`品牌包配置 (${brands.length})`, `Brands (${brands.length})`)}
             </button>
             <button
               onClick={() => setActiveTab("market")}
@@ -313,7 +318,7 @@ export default function BrandsPage() {
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              市场包配置 ({markets.length})
+              {t(`市场包配置 (${markets.length})`, `Markets (${markets.length})`)}
             </button>
           </div>
 

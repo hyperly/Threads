@@ -1,4 +1,5 @@
 from app.models.account import Account, Persona
+from app.models.billing import WorkspaceSubscription
 from app.models.brand import Brand, BrandVersion
 from app.models.candidate import Candidate
 from app.models.case import CaseAdmissionAudit, CaseElement, CaseUsageLog, InsertionLanguageSample, ReferenceCase
@@ -27,4 +28,5 @@ __all__ = [
     "PublishTask",
     "ReferenceCase",
     "User",
+    "WorkspaceSubscription",
 ]

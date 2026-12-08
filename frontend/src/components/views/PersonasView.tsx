@@ -33,6 +33,7 @@ import {
 } from "@/lib/api";
 import { errorMessage } from "@/lib/api/errors";
 import { GENRE_LABELS } from "@/lib/dictionaries/terms";
+import { useLocale } from "@/lib/i18n/locale";
 
 const ALL_GENRES = ["short-story", "chat-log", "profile-card", "ask"] as const;
 
@@ -81,6 +82,7 @@ function generateVoicePreview(persona: PersonaItem, variantIdx: number): string 
 
 export default function PersonasView() {
   const queryClient = useQueryClient();
+  const { t } = useLocale();
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<PersonaItem | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<PersonaItem | null>(null);
@@ -238,20 +240,23 @@ export default function PersonasView() {
         <div>
           <h1 className="flex items-center gap-2 text-xl font-bold text-foreground">
             <Users className="h-5 w-5 text-primary" aria-hidden="true" />
-            写作人设库
+            {t("写作人设库", "Writing Personas")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            为每个运营账号定制稳定的性格标签、口语习惯、禁忌话题与 PR 占比上限，支持一键试听口吻
+            {t(
+              "为每个运营账号定制稳定的性格标签、口语习惯、禁忌话题与 PR 占比上限，支持一键试听口吻",
+              "Configure personality traits, casing style, taboo topics, and PR ratio caps per account with instant voice previews",
+            )}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
             <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} aria-hidden="true" />
-            刷新
+            {t("刷新", "Refresh")}
           </Button>
           <Button size="sm" onClick={openCreateModal}>
             <Plus className="h-4 w-4" aria-hidden="true" />
-            新建人设
+            {t("新建人设", "New Persona")}
           </Button>
         </div>
       </div>

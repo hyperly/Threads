@@ -24,6 +24,7 @@ from app.schemas.brand import (
     MarketPackUpsert,
 )
 from app.schemas.persona import PersonaCreate, PersonaOut
+from app.services.billing import enforce_workspace_quota
 from app.services.threads_publisher import (
     refresh_token_if_needed,
     sanitize_error_message,
@@ -505,6 +506,8 @@ def create_account(req: AccountCreate, db: Session = Depends(get_db)) -> Account
     existing = db.scalar(select(Account).where(Account.handle == normalized_handle))
     if existing is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"账号 {normalized_handle} 已存在")
+
+    enforce_workspace_quota(db, "accounts", increment=1)
 
     acc = Account(
         handle=normalized_handle,

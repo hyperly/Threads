@@ -303,3 +303,68 @@ def test_u2_inbox_comments_ignore_and_candidates_library(client, db_session):
     r_ign = client.post(f"/api/v1/engage/comments/{comment.id}/ignore")
     assert r_ign.status_code == 200, r_ign.text
     assert r_ign.json()["status"] == "IGNORED"
+
+
+def test_item5_server_side_pagination_and_total_count_headers(client, db_session):
+    from datetime import datetime, timezone
+    from sqlalchemy import select
+    from app.models.account import Account
+    from app.models.candidate import Candidate
+    from app.models.publish import PublishTask
+
+    acc = db_session.scalar(select(Account).limit(1))
+    if acc is None:
+        acc = Account(handle="pager_tester", display_name="Pager Tester", oauth_access_token="tok_pg")
+        db_session.add(acc)
+        db_session.flush()
+
+    for idx in range(5):
+        cand = Candidate(
+            account_id=acc.id,
+            genre="short-story",
+            post_type="日常贴" if idx % 2 == 0 else "PR贴",
+            body=f"pagination test candidate #{idx} keyword_pg",
+            review_status="APPROVED",
+            ai_flavor_score=0.1,
+        )
+        db_session.add(cand)
+        db_session.flush()
+        db_session.add(
+            PublishTask(
+                candidate_id=cand.id,
+                account_id=acc.id,
+                scheduled_at=datetime.now(timezone.utc),
+                status="PUBLISHED",
+                threads_post_id=f"th_pg_{idx}",
+                published_at=datetime.now(timezone.utc),
+            )
+        )
+    db_session.commit()
+
+    # 1. /api/v1/candidates pagination + X-Total-Count
+    r_c1 = client.get("/api/v1/candidates", params={"q": "keyword_pg", "offset": 0, "limit": 2})
+    assert r_c1.status_code == 200, r_c1.text
+    assert len(r_c1.json()) == 2
+    assert int(r_c1.headers.get("X-Total-Count", "0")) == 5
+
+    r_c2 = client.get("/api/v1/candidates", params={"q": "keyword_pg", "offset": 4, "limit": 2})
+    assert r_c2.status_code == 200
+    assert len(r_c2.json()) == 1
+    assert int(r_c2.headers.get("X-Total-Count", "0")) == 5
+
+    # 2. /api/v1/cases pagination + X-Total-Count
+    r_cases = client.get("/api/v1/cases", params={"offset": 0, "limit": 2})
+    assert r_cases.status_code == 200, r_cases.text
+    assert "X-Total-Count" in r_cases.headers
+    assert len(r_cases.json()) <= 2
+
+    # 3. /api/v1/analytics/posts pagination + post_type & q filters
+    r_posts = client.get("/api/v1/analytics/posts", params={"q": "keyword_pg", "offset": 0, "limit": 2})
+    assert r_posts.status_code == 200, r_posts.text
+    p_data = r_posts.json()
+    assert p_data["total_posts"] == 5
+    assert len(p_data["items"]) == 2
+
+    r_posts_pr = client.get("/api/v1/analytics/posts", params={"q": "keyword_pg", "post_type": "PR贴"})
+    assert r_posts_pr.status_code == 200
+    assert r_posts_pr.json()["total_posts"] == 2

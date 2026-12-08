@@ -25,6 +25,12 @@ export const EMBED_CARRIER_LABELS: Record<string, string> = {
   无: "不植入",
 };
 
+export const EMBED_CARRIER_LABELS_EN: Record<string, string> = {
+  文字: "In-text mention",
+  界面: "UI screenshot",
+  无: "None",
+};
+
 export const GENRE_LABELS: Record<string, string> = {
   "short-story": "短故事",
   "chat-log": "聊天截图",
@@ -32,12 +38,19 @@ export const GENRE_LABELS: Record<string, string> = {
   ask: "互动提问",
 };
 
-export function formatEmbedCarrier(raw: string | null | undefined): string {
-  if (!raw) return "不植入";
-  return EMBED_CARRIER_LABELS[raw] ?? raw;
+export const GENRE_LABELS_EN: Record<string, string> = {
+  "short-story": "Short Story",
+  "chat-log": "Chat Log",
+  "profile-card": "Profile Card",
+  ask: "Ask / Prompt",
+};
+
+export function formatEmbedCarrier(raw: string | null | undefined, locale: "zh-CN" | "en-US" = "zh-CN"): string {
+  if (!raw) return locale === "en-US" ? "None" : "不植入";
+  return locale === "en-US" ? (EMBED_CARRIER_LABELS_EN[raw] ?? raw) : (EMBED_CARRIER_LABELS[raw] ?? raw);
 }
 
-export function formatGenre(raw: string | null | undefined): string {
+export function formatGenre(raw: string | null | undefined, locale: "zh-CN" | "en-US" = "zh-CN"): string {
   if (!raw) return "-";
-  return GENRE_LABELS[raw] ?? raw;
+  return locale === "en-US" ? (GENRE_LABELS_EN[raw] ?? raw) : (GENRE_LABELS[raw] ?? raw);
 }

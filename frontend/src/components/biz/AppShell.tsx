@@ -13,6 +13,7 @@ import {
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  CreditCard,
   FileStack,
   Inbox,
   Languages,
@@ -22,6 +23,7 @@ import {
   Moon,
   PenSquare,
   Plug,
+  ScrollText,
   Search,
   Sparkles,
   Sun,
@@ -35,7 +37,9 @@ import {
 } from "lucide-react";
 import { AuthGate } from "@/components/biz/AuthGate";
 import { EnvModeBadge } from "@/components/biz/EnvModeBadge";
+import { NotificationCenter } from "@/components/biz/NotificationCenter";
 import { UserMenu } from "@/components/biz/UserMenu";
+import { WorkspaceSwitcher } from "@/components/biz/WorkspaceSwitcher";
 import { fetchAuthStatus } from "@/lib/api";
 import { useLocale } from "@/lib/i18n/locale";
 import { useTheme } from "@/lib/theme/theme";
@@ -102,6 +106,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/settings/accounts", label: "Threads 账号", labelEn: "Accounts", desc: "账号授权令牌、时区与默认发布窗口", descEn: "OAuth tokens, timezones & windows", icon: UserCheck, keywords: ["accounts", "账号", "token"] },
       { href: "/settings/members", label: "成员与权限", labelEn: "Members & Roles", desc: "团队成员账号、RBAC 角色分配与启停", descEn: "Team members, RBAC roles & passwords", icon: UserCog, keywords: ["members", "users", "rbac", "成员", "权限"] },
       { href: "/settings/integrations", label: "集成与诊断", labelEn: "Integrations", desc: "Meta 应用凭据、保活诊断与审计日志", descEn: "Meta credentials & diagnostics", icon: Plug, keywords: ["test-api", "meta", "诊断", "集成"] },
+      { href: "/settings/billing", label: "套餐与用量", labelEn: "Billing & Quotas", desc: "LLM 生成额度、账号上限、发帖用量与套餐升级", descEn: "Plan tiers, LLM & publish quotas", icon: CreditCard, keywords: ["billing", "plan", "quota", "套餐", "用量", "额度"] },
+      { href: "/settings/audit", label: "审计日志", labelEn: "Audit Logs", desc: "全站案例、品牌、发帖、诊断与成员操作审计", descEn: "Cross-module operation audit trail", icon: ScrollText, keywords: ["audit", "logs", "审计", "日志"] },
     ],
   },
 ];
@@ -301,9 +307,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Menu className="h-5 w-5" />
             </button>
             <div className="flex min-w-0 items-center gap-2">
-              <span className="hidden rounded-sm border border-border bg-muted px-2 py-0.5 text-xs font-semibold text-foreground sm:inline-flex">
-                Duet · US
-              </span>
+              <WorkspaceSwitcher />
               {activeItem && (
                 <span className="truncate text-sm font-semibold text-foreground">
                   {t(activeItem.label, activeItem.labelEn)}
@@ -358,6 +362,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <span className="font-mono">{locale === "zh-CN" ? "EN" : "中文"}</span>
             </button>
 
+            <NotificationCenter />
             <EnvModeBadge />
             <UserMenu />
           </div>

@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/biz/ConfirmDialog";
+import { PaginationBar } from "@/components/biz/PaginationBar";
 import { TermHint } from "@/components/ui/tooltip";
 import {
   CL1CheckResult,
@@ -14,7 +16,7 @@ import {
   checkCaseCL1,
   fetchCaseMaintenanceSummary,
   fetchCaseUsages,
-  fetchCases,
+  fetchCasesPaged,
   importCasesFile,
   restoreCase,
   submitCase,
@@ -22,6 +24,7 @@ import {
 } from "@/lib/api";
 import { errorMessage } from "@/lib/api/errors";
 import { TERMS } from "@/lib/dictionaries/terms";
+import { useLocale } from "@/lib/i18n/locale";
 
 const SAMPLE_CASE_JSON = {
   case_id: "TH-DATING-099",
@@ -65,11 +68,26 @@ const SAMPLE_CASE_JSON = {
 };
 
 export default function CasesWorkbenchPage() {
+  const { t } = useLocale();
   const [cases, setCases] = useState<ReferenceCaseItem[]>([]);
+  const [totalCases, setTotalCases] = useState<number>(0);
+  const [caseOffset, setCaseOffset] = useState<number>(0);
+  const [caseLimit, setCaseLimit] = useState<number>(50);
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [debouncedQuery, setDebouncedQuery] = useState<string>("");
   const [maintenance, setMaintenance] = useState<CaseMaintenanceSummary | null>(null);
   const [showRetirementOnly, setShowRetirementOnly] = useState(false);
   const [statusFilter, setStatusFilter] = useState("ADMITTED");
   const [scopeFilter, setScopeFilter] = useState("");
+  const casesScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(searchQuery.trim());
+      setCaseOffset(0);
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
 
   // P0-3 Case Detail Drawer (Usages & AI Breakdown)
   const [drawerCase, setDrawerCase] = useState<ReferenceCaseItem | null>(null);
@@ -131,21 +149,40 @@ export default function CasesWorkbenchPage() {
   const loadCases = useCallback(async () => {
     setLoading(true);
     try {
-      const [data, maint] = await Promise.all([
-        fetchCases({
+      const [paged, maint] = await Promise.all([
+        fetchCasesPaged({
           status: statusFilter || undefined,
           usage_scope: scopeFilter || undefined,
+          q: debouncedQuery || undefined,
+          offset: caseOffset,
+          limit: caseLimit,
         }),
         fetchCaseMaintenanceSummary(),
       ]);
-      setCases(data);
+      setCases(paged.items);
+      setTotalCases(paged.total);
       setMaintenance(maint);
     } catch (err) {
-      toast.error(`加载案例库失败：${errorMessage(err)}`);
+      toast.error(t(`加载案例库失败：${errorMessage(err)}`, `Failed to load cases: ${errorMessage(err)}`));
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, scopeFilter]);
+  }, [statusFilter, scopeFilter, debouncedQuery, caseOffset, caseLimit, t]);
+
+  const retireMap = useMemo(
+    () => new Map((maintenance?.retirement_candidates || []).map((r) => [r.case_id, r.reasons])),
+    [maintenance],
+  );
+  const visibleCases = useMemo(
+    () => (showRetirementOnly ? cases.filter((c) => retireMap.has(c.case_id)) : cases),
+    [cases, showRetirementOnly, retireMap],
+  );
+  const caseVirtualizer = useVirtualizer({
+    count: visibleCases.length,
+    getScrollElement: () => casesScrollRef.current,
+    estimateSize: () => 74,
+    overscan: 8,
+  });
 
   const handleArchiveCase = async (caseId: string, reason: string) => {
     if (!reason.trim()) return;
@@ -396,33 +433,47 @@ export default function CasesWorkbenchPage() {
     <main className="space-y-6 p-6">
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-white p-5 shadow-sm">
         <div>
-          <h1 className="text-lg font-bold text-foreground">案例库</h1>
+          <h1 className="text-lg font-bold text-foreground">{t("案例库", "Case Library")}</h1>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            管理参考案例、查看引用记录、批量导入更新，并执行{" "}
-            <TermHint label={TERMS.cl1.label} hint={TERMS.cl1.hint} /> 与{" "}
-            <TermHint label={TERMS.cl2.label} hint={TERMS.cl2.hint} />。
+            {t("管理参考案例、查看引用记录、批量导入更新，并执行", "Manage reference cases, usage logs, batch import, and run")}{" "}
+            <TermHint label={TERMS.cl1.label} hint={TERMS.cl1.hint} /> {t("与", "&")}{" "}
+            <TermHint label={TERMS.cl2.label} hint={TERMS.cl2.hint} />
           </p>
         </div>
-        <div className="flex gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={t("搜索案例编号、标题或作者…", "Search case ID, title or author…")}
+            aria-label={t("搜索案例", "Search cases")}
+            className="h-8 w-52 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+          />
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setCaseOffset(0);
+            }}
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
           >
-            <option value="ADMITTED">已入库活跃</option>
-            <option value="ARCHIVED">已淘汰归档</option>
-            <option value="NEGATIVE">负例库</option>
+            <option value="ADMITTED">{t("已入库活跃", "Active")}</option>
+            <option value="ARCHIVED">{t("已淘汰归档", "Archived")}</option>
+            <option value="NEGATIVE">{t("负例库", "Negative Library")}</option>
           </select>
           <select
             value={scopeFilter}
-            onChange={(e) => setScopeFilter(e.target.value)}
+            onChange={(e) => {
+              setScopeFilter(e.target.value);
+              setCaseOffset(0);
+            }}
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
           >
-            <option value="">全部用途范围</option>
-            <option value="主体">主体</option>
-            <option value="结构">结构</option>
-            <option value="辅助">辅助</option>
-            <option value="互动">互动</option>
+            <option value="">{t("全部用途范围", "All Scopes")}</option>
+            <option value="主体">{t("主体", "Main Body")}</option>
+            <option value="结构">{t("结构", "Structure")}</option>
+            <option value="辅助">{t("辅助", "Supporting")}</option>
+            <option value="互动">{t("互动", "Engagement")}</option>
           </select>
         </div>
       </div>
@@ -522,23 +573,52 @@ export default function CasesWorkbenchPage() {
         </section>
       )}
 
-      {/* Admitted Cases List */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        {(() => {
-          const retireMap = new Map(
-            (maintenance?.retirement_candidates || []).map((r) => [r.case_id, r.reasons]),
-          );
-          const visibleCases = showRetirementOnly ? cases.filter((c) => retireMap.has(c.case_id)) : cases;
-          return (
-            <>
-              <h2 className="mb-3 text-sm font-bold text-slate-800">
-                案例列表（当前显示 {visibleCases.length} / {cases.length} 条）
-              </h2>
-              <div className="space-y-2.5">
-                {visibleCases.map((c) => {
-                  const retireReasons = retireMap.get(c.case_id);
-                  return (
-                    <div key={c.case_id} className="rounded-xl border border-slate-200 p-4">
+      {/* Admitted Cases List (Virtualized + Server Pagination) */}
+      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className="p-5 pb-3">
+          <h2 className="text-sm font-bold text-slate-800">
+            {t(
+              `案例列表（本页 ${visibleCases.length} 条 · 总计 ${totalCases} 条）`,
+              `Cases (${visibleCases.length} on page · ${totalCases} total)`,
+            )}
+          </h2>
+        </div>
+
+        <div
+          ref={casesScrollRef}
+          className="max-h-[620px] overflow-y-auto px-5 pb-4"
+          aria-label={t("案例虚拟滚动列表", "Virtualized cases list")}
+        >
+          {visibleCases.length === 0 ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">
+              {loading ? t("正在加载案例…", "Loading cases…") : t("当前筛选下暂无案例。", "No cases match current filters.")}
+            </p>
+          ) : (
+            <div
+              style={{
+                height: `${caseVirtualizer.getTotalSize()}px`,
+                width: "100%",
+                position: "relative",
+              }}
+            >
+              {caseVirtualizer.getVirtualItems().map((vItem) => {
+                const c = visibleCases[vItem.index];
+                const retireReasons = retireMap.get(c.case_id);
+                return (
+                  <div
+                    key={c.case_id}
+                    data-index={vItem.index}
+                    ref={caseVirtualizer.measureElement}
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      transform: `translateY(${vItem.start}px)`,
+                      paddingBottom: "10px",
+                    }}
+                  >
+                    <div className="rounded-xl border border-slate-200 bg-white p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2.5">
                           <span className="font-mono text-xs font-bold text-indigo-700">{c.case_id}</span>
@@ -774,12 +854,24 @@ export default function CasesWorkbenchPage() {
                       )}
 
                     </div>
-                  );
-                })}
-              </div>
-            </>
-          );
-        })()}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <PaginationBar
+          total={totalCases}
+          offset={caseOffset}
+          limit={caseLimit}
+          loading={loading}
+          onPageChange={setCaseOffset}
+          onLimitChange={(next) => {
+            setCaseLimit(next);
+            setCaseOffset(0);
+          }}
+        />
       </section>
 
       {/* 3-Step Visual Case Admission Wizard */}

@@ -569,9 +569,13 @@ def get_published_posts_analytics(
     db: Session,
     *,
     account_id: str | None = None,
+    post_type: str | None = None,
+    q: str | None = None,
     sort_by: str = "views",
     recent_window: int = 30,
     min_samples: int = 5,
+    offset: int = 0,
+    limit: int | None = None,
 ) -> PublishedPostsAnalyticsResponse:
     """DATA-3 ~ DATA-6 (PG-10): Published posts ranked by views with same-age account median multipliers."""
 
@@ -698,6 +702,16 @@ def get_published_posts_analytics(
             )
         )
 
+    if post_type:
+        items = [x for x in items if x.post_type == post_type]
+    if q and q.strip():
+        ql = q.strip().lower()
+        items = [
+            x
+            for x in items
+            if ql in x.body.lower() or ql in x.account_handle.lower() or ql in x.genre.lower()
+        ]
+
     if sort_by == "engagement":
         items.sort(key=lambda x: (-x.engagement, -(x.views or -1)))
     elif sort_by == "published_at":
@@ -706,12 +720,19 @@ def get_published_posts_analytics(
         sort_by = "views"
         items.sort(key=lambda x: (-(x.views if x.views is not None else -1), -x.engagement))
 
+    total_posts = len(items)
+    if offset > 0 or limit is not None:
+        end = (offset + limit) if limit is not None else None
+        paged_items = items[offset:end]
+    else:
+        paged_items = items
+
     return PublishedPostsAnalyticsResponse(
         sort_by=sort_by,  # type: ignore[arg-type]
         recent_window=recent_window,
         min_samples=min_samples,
-        total_posts=len(items),
-        items=items,
+        total_posts=total_posts,
+        items=paged_items,
     )
 
 

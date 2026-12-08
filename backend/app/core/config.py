@@ -51,6 +51,7 @@ class Settings(BaseSettings):
 
     # Security & deployment settings
     cors_allowed_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    frontend_base_url: str = "http://localhost:3000"
     api_auth_enabled: bool = False
     api_admin_username: str = "admin"
     api_admin_password: str = ""

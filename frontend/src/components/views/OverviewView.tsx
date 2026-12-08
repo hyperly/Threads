@@ -45,6 +45,7 @@ import {
 import { errorMessage } from "@/lib/api/errors";
 import { PUBLISH_STATUS } from "@/lib/dictionaries/status";
 import { GENRE_LABELS } from "@/lib/dictionaries/terms";
+import { useLocale } from "@/lib/i18n/locale";
 
 const ALERT_CATEGORY_LABELS: Record<string, string> = {
   TOKEN_EXPIRING: "授权即将过期",
@@ -303,6 +304,7 @@ function PrRatioGauge({
 }
 
 export default function OverviewView() {
+  const { t } = useLocale();
   const [trendDays, setTrendDays] = useState<7 | 30>(7);
   const [chartTab, setChartTab] = useState<"publish_views" | "engage_growth">("publish_views");
 
@@ -379,22 +381,25 @@ export default function OverviewView() {
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-white p-5 shadow-sm">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-foreground">今日概览</h1>
+          <h1 className="text-xl font-bold tracking-tight text-foreground">{t("今日概览", "Today's Overview")}</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            优先处理待审稿件与异常告警，实时追踪账号健康状态、PR 配比与近 {trendDays} 天表现趋势
+            {t(
+              `优先处理待审稿件与异常告警，实时追踪账号健康状态、PR 配比与近 ${trendDays} 天表现趋势`,
+              `Prioritize pending reviews and alerts; track account health, PR ratio, and ${trendDays}-day performance trends`,
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" asChild>
             <Link href="/studio">
               <PenLine className="h-4 w-4" aria-hidden="true" />
-              去创作
+              {t("去创作", "New Draft")}
             </Link>
           </Button>
           <Button size="sm" asChild>
             <Link href="/review">
               <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
-              开始审核
+              {t("开始审核", "Review Desk")}
               {(data?.pending_review_count ?? 0) > 0 && (
                 <span className="ml-1 rounded-full bg-white/20 px-1.5 py-0.2 font-mono text-xs">
                   {data?.pending_review_count}
@@ -412,19 +417,19 @@ export default function OverviewView() {
               className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`}
               aria-hidden="true"
             />
-            {isFetching ? "刷新中…" : "刷新"}
+            {isFetching ? t("刷新中…", "Refreshing…") : t("刷新", "Refresh")}
           </Button>
         </div>
       </div>
 
       {/* KPI Action Cards */}
-      <section aria-label="今日核心待办" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <section aria-label={t("今日核心待办", "Today's KPIs")} className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Link
           href="/review"
           className="group rounded-lg border border-border bg-white p-5 shadow-sm transition hover:border-primary/60 hover:shadow"
         >
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-muted-foreground">待审核稿件</span>
+            <span className="text-sm font-medium text-muted-foreground">{t("待审核稿件", "Pending Review")}</span>
             <span className="rounded-md bg-primary/10 p-2 text-primary">
               <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
             </span>
@@ -437,9 +442,13 @@ export default function OverviewView() {
             </p>
           )}
           <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
-            <span>{(data?.pending_review_count ?? 0) > 0 ? "有稿件等待确认" : "已全部清空"}</span>
+            <span>
+              {(data?.pending_review_count ?? 0) > 0
+                ? t("有稿件等待确认", "Drafts awaiting decision")
+                : t("已全部清空", "All caught up")}
+            </span>
             <span className="inline-flex items-center gap-0.5 font-medium text-primary group-hover:translate-x-0.5 transition">
-              去处理 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("去处理", "Review")} <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
           </div>
         </Link>
@@ -449,7 +458,7 @@ export default function OverviewView() {
           className="group rounded-lg border border-border bg-white p-5 shadow-sm transition hover:border-primary/60 hover:shadow"
         >
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-muted-foreground">今明待发排期</span>
+            <span className="text-sm font-medium text-muted-foreground">{t("今明待发排期", "Upcoming Schedule")}</span>
             <span className="rounded-md bg-sky-50 p-2 text-sky-600">
               <CalendarClock className="h-4 w-4" aria-hidden="true" />
             </span>
@@ -462,9 +471,11 @@ export default function OverviewView() {
             </p>
           )}
           <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
-            <span>{nextScheduleTime ? `下一篇 ${nextScheduleTime}` : "今明暂无待发"}</span>
+            <span>
+              {nextScheduleTime ? t(`下一篇 ${nextScheduleTime}`, `Next ${nextScheduleTime}`) : t("今明暂无待发", "None scheduled")}
+            </span>
             <span className="inline-flex items-center gap-0.5 font-medium text-primary group-hover:translate-x-0.5 transition">
-              看日历 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("看日历", "Calendar")} <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
           </div>
         </Link>
@@ -474,7 +485,7 @@ export default function OverviewView() {
           className="group rounded-lg border border-border bg-white p-5 shadow-sm transition hover:border-primary/60 hover:shadow"
         >
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-muted-foreground">待回复评论</span>
+            <span className="text-sm font-medium text-muted-foreground">{t("待回复评论", "Pending Comments")}</span>
             <span className="rounded-md bg-amber-50 p-2 text-amber-600">
               <MessageSquareText className="h-4 w-4" aria-hidden="true" />
             </span>
@@ -487,19 +498,23 @@ export default function OverviewView() {
             </p>
           )}
           <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
-            <span>{(data?.pending_comments_count ?? 0) > 0 ? "含 AI 回复草稿待确认" : "暂无未回复评论"}</span>
+            <span>
+              {(data?.pending_comments_count ?? 0) > 0
+                ? t("含 AI 回复草稿待确认", "Includes AI reply drafts")
+                : t("暂无未回复评论", "Inbox zero")}
+            </span>
             <span className="inline-flex items-center gap-0.5 font-medium text-primary group-hover:translate-x-0.5 transition">
-              去回复 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("去回复", "Inbox")} <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
           </div>
         </Link>
 
         <Link
-          href="/insights"
+          href="/insights/posts"
           className="group rounded-lg border border-border bg-white p-5 shadow-sm transition hover:border-primary/60 hover:shadow"
         >
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-muted-foreground">累计已发布</span>
+            <span className="text-sm font-medium text-muted-foreground">{t("累计已发布", "Total Published")}</span>
             <span className="rounded-md bg-emerald-50 p-2 text-emerald-600">
               <Send className="h-4 w-4" aria-hidden="true" />
             </span>
@@ -512,9 +527,9 @@ export default function OverviewView() {
             </p>
           )}
           <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
-            <span>累计浏览 {totals.totalViews.toLocaleString()}</span>
+            <span>{t(`累计浏览 ${totals.totalViews.toLocaleString()}`, `${totals.totalViews.toLocaleString()} views`)}</span>
             <span className="inline-flex items-center gap-0.5 font-medium text-primary group-hover:translate-x-0.5 transition">
-              看复盘 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("看复盘", "Insights")} <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
           </div>
         </Link>
@@ -571,10 +586,13 @@ export default function OverviewView() {
           <div>
             <h2 className="flex items-center gap-2 text-base font-bold text-foreground">
               <HeartPulse className="h-4 w-4 text-primary" aria-hidden="true" />
-              账号健康墙
+              {t("账号健康墙", "Account Health Wall")}
             </h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              监控授权有效期、权限保活、24 小时发帖安全配额与 429 限流熔断状态
+              {t(
+                "监控授权有效期、权限保活、24 小时发帖安全配额与 429 限流熔断状态",
+                "Monitor OAuth expiry, permission keepalive, 24h publish quota, and 429 circuit breakers",
+              )}
             </p>
           </div>
           <div className="flex items-center gap-3 text-xs">
@@ -739,7 +757,7 @@ export default function OverviewView() {
             <div>
               <h2 className="flex items-center gap-2 text-base font-bold text-foreground">
                 <TrendingUp className="h-4 w-4 text-primary" aria-hidden="true" />
-                近 {trendDays} 天运营趋势
+                {t(`近 ${trendDays} 天运营趋势`, `Last ${trendDays} Days Trends`)}
               </h2>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 期间已发 <span className="font-mono font-semibold text-foreground">{trendSummary.published}</span> 篇 ·
@@ -952,9 +970,9 @@ export default function OverviewView() {
           className="flex flex-col justify-between rounded-lg border border-border bg-white p-5 shadow-sm lg:col-span-4"
         >
           <div>
-            <h2 className="text-base font-bold text-foreground">本周 PR 占比监控</h2>
+            <h2 className="text-base font-bold text-foreground">{t("本周 PR 占比监控", "Weekly PR Ratio")}</h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              保持日常内容为主，避免账号被判定为营销号
+              {t("保持日常内容为主，避免账号被判定为营销号", "Keep daily posts primary to avoid spam signals")}
             </p>
           </div>
 
@@ -1019,10 +1037,10 @@ export default function OverviewView() {
           <div className="mb-3.5 flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-base font-bold text-foreground">
               <CalendarClock className="h-4 w-4 text-primary" aria-hidden="true" />
-              今日与明日待发排期
+              {t("今日与明日待发排期", "Today & Tomorrow Schedule")}
             </h2>
             <Link href="/schedule" className="text-xs font-medium text-primary hover:underline">
-              进入排期日历 →
+              {t("进入排期日历 →", "Open Schedule →")}
             </Link>
           </div>
           {(data?.today_tomorrow_schedule.length ?? 0) === 0 ? (
@@ -1072,10 +1090,10 @@ export default function OverviewView() {
           <div className="mb-3.5 flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-base font-bold text-foreground">
               <Flame className="h-4 w-4 text-amber-500" aria-hidden="true" />
-              近期热门帖子（按浏览量）
+              {t("近期热门帖子（按浏览量）", "Top Posts by Views")}
             </h2>
-            <Link href="/insights" className="text-xs font-medium text-primary hover:underline">
-              查看全部复盘 →
+            <Link href="/insights/posts" className="text-xs font-medium text-primary hover:underline">
+              {t("查看全部复盘 →", "View All Insights →")}
             </Link>
           </div>
           {(data?.top_posts_by_views.length ?? 0) === 0 ? (

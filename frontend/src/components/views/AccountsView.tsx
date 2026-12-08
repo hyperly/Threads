@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -13,7 +13,7 @@ import {
   Clock,
   Edit3,
   KeyRound,
-  Plus,
+  Link2,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/biz/ConfirmDialog";
+import { OAuthConnectWizard } from "@/components/biz/OAuthConnectWizard";
 import { StatusBadge } from "@/components/biz/StatusBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,6 +38,7 @@ import {
 } from "@/lib/api";
 import { errorMessage } from "@/lib/api/errors";
 import { ACCOUNT_STATUS } from "@/lib/dictionaries/status";
+import { useLocale } from "@/lib/i18n/locale";
 
 const TIMEZONE_PRESETS: Array<{ value: string; label: string }> = [
   { value: "America/New_York", label: "美东 · 纽约 (America/New_York)" },
@@ -70,10 +72,39 @@ function fmtHandle(h: string) {
 
 export default function AccountsView() {
   const queryClient = useQueryClient();
+  const { t } = useLocale();
   const [modalOpen, setModalOpen] = useState(false);
+  const [oauthWizardOpen, setOauthWizardOpen] = useState(false);
+  const [reauthAccount, setReauthAccount] = useState<AccountItem | null>(null);
   const [editing, setEditing] = useState<AccountItem | null>(null);
   const [confirmDeleteAcc, setConfirmDeleteAcc] = useState<AccountItem | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  // Handle OAuth callback redirect query (?oauth=success&handle=... or ?oauth=error&reason=...)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    const oauthState = sp.get("oauth");
+    if (!oauthState) return;
+
+    if (oauthState === "success") {
+      const h = sp.get("handle") || "";
+      const mode = sp.get("mode") === "updated" ? "重新授权续期" : "授权绑定";
+      toast.success(`Threads OAuth ${mode}成功：@${h.replace(/^@/, "")}（60 天长效令牌已加密保存）`);
+      void queryClient.invalidateQueries({ queryKey: ["accounts"] });
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+    } else if (oauthState === "error") {
+      const reason = sp.get("reason") || "未知原因";
+      toast.error(`Threads OAuth 授权未完成：${reason}`);
+    }
+
+    sp.delete("oauth");
+    sp.delete("handle");
+    sp.delete("mode");
+    sp.delete("reason");
+    const nextUrl = `${window.location.pathname}${sp.toString() ? `?${sp.toString()}` : ""}`;
+    window.history.replaceState({}, "", nextUrl);
+  }, [queryClient]);
 
   const {
     data: accounts = [],
@@ -248,23 +279,36 @@ export default function AccountsView() {
         <div>
           <h1 className="flex items-center gap-2 text-xl font-bold text-foreground">
             <UserCheck className="h-5 w-5 text-primary" aria-hidden="true" />
-            Threads 账号管理
+            {t("Threads 账号管理", "Threads Accounts")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            管理运营账号的授权凭证、有效期续期、目标时区、每日排期窗口与关联品牌
+            {t(
+              "管理运营账号的授权凭证、有效期续期、目标时区、每日排期窗口与关联品牌",
+              "Manage OAuth tokens, renewals, target timezones, daily schedule windows, and bound brands",
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" asChild>
-            <Link href="/settings/integrations">接口诊断 →</Link>
+            <Link href="/settings/integrations">{t("接口诊断 →", "Diagnostics →")}</Link>
           </Button>
           <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
             <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} aria-hidden="true" />
-            刷新
+            {t("刷新", "Refresh")}
           </Button>
-          <Button size="sm" onClick={openCreate}>
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            添加账号
+          <Button variant="outline" size="sm" onClick={openCreate}>
+            <KeyRound className="h-4 w-4" aria-hidden="true" />
+            {t("手动粘贴 Token", "Paste Token")}
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => {
+              setReauthAccount(null);
+              setOauthWizardOpen(true);
+            }}
+          >
+            <Link2 className="h-4 w-4" aria-hidden="true" />
+            {t("一键 OAuth 绑定", "Connect via OAuth")}
           </Button>
         </div>
       </div>
@@ -356,6 +400,17 @@ export default function AccountsView() {
                       <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                       {busyId === `refresh-${acc.id}` ? "续期中…" : "续期凭证"}
                     </Button>
+                    <Button
+                      variant={daysLeft <= 7 ? "default" : "outline"}
+                      size="sm"
+                      onClick={() => {
+                        setReauthAccount(acc);
+                        setOauthWizardOpen(true);
+                      }}
+                    >
+                      <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      OAuth 重授
+                    </Button>
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -380,7 +435,22 @@ export default function AccountsView() {
         </div>
       )}
 
-      {/* Add / Edit Account Modal (react-hook-form + zod) */}
+      {/* Threads OAuth 2.0 One-Click Connect Wizard */}
+      <OAuthConnectWizard
+        open={oauthWizardOpen}
+        onOpenChange={setOauthWizardOpen}
+        brands={brands}
+        reauthAccount={reauthAccount}
+        onFallbackManual={() => {
+          if (reauthAccount) {
+            openEdit(reauthAccount);
+          } else {
+            openCreate();
+          }
+        }}
+      />
+
+      {/* Add / Edit Account Modal (Manual Token Paste - react-hook-form + zod) */}
       <Dialog.Root open={modalOpen} onOpenChange={setModalOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs" />

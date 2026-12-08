@@ -31,6 +31,7 @@ import {
 } from "@/lib/api";
 import { errorMessage } from "@/lib/api/errors";
 import { GENRE_LABELS } from "@/lib/dictionaries/terms";
+import { useLocale } from "@/lib/i18n/locale";
 
 type InboxFilter = "pending" | "skepticism" | "replied" | "ignored" | "all";
 
@@ -61,6 +62,7 @@ function fmtTime(iso: string) {
 
 export default function InboxView() {
   const queryClient = useQueryClient();
+  const { t } = useLocale();
   const [filter, setFilter] = useState<InboxFilter>("pending");
   const [accountId, setAccountId] = useState<string>("");
   const [searchText, setSearchText] = useState<string>("");
@@ -227,10 +229,13 @@ export default function InboxView() {
         <div>
           <h1 className="flex items-center gap-2 text-xl font-bold text-foreground">
             <InboxIcon className="h-5 w-5 text-primary" aria-hidden="true" />
-            互动收件箱
+            {t("互动收件箱", "Engagement Inbox")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            集中处理所有已发帖子的读者评论、自动识别广告质疑、按人设语气起草并人工确认回复
+            {t(
+              "集中处理所有已发帖子的读者评论、自动识别广告质疑、按人设语气起草并人工确认回复",
+              "Manage comments across published posts, spot skepticism, draft persona replies, and approve",
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -244,7 +249,7 @@ export default function InboxView() {
               className={`h-4 w-4 ${busyAction === "sync" ? "animate-spin" : ""}`}
               aria-hidden="true"
             />
-            {busyAction === "sync" ? "同步中…" : "同步近期帖子评论"}
+            {busyAction === "sync" ? t("同步中…", "Syncing…") : t("同步近期帖子评论", "Sync Recent Comments")}
           </Button>
           <Button
             variant="ghost"
@@ -252,7 +257,7 @@ export default function InboxView() {
             onClick={() => void refetch()}
             disabled={isFetching}
           >
-            刷新列表
+            {t("刷新列表", "Refresh")}
           </Button>
         </div>
       </div>
@@ -262,11 +267,11 @@ export default function InboxView() {
         <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="评论状态筛选">
           {(
             [
-              { key: "pending", label: "待处理", count: counts.pending },
-              { key: "skepticism", label: "含观众质疑", count: counts.skepticism },
-              { key: "replied", label: "已回复", count: counts.replied },
-              { key: "ignored", label: "已忽略", count: counts.ignored },
-              { key: "all", label: "全部", count: counts.all },
+              { key: "pending", zh: "待处理", en: "Pending", count: counts.pending },
+              { key: "skepticism", zh: "含观众质疑", en: "Skeptical", count: counts.skepticism },
+              { key: "replied", zh: "已回复", en: "Replied", count: counts.replied },
+              { key: "ignored", zh: "已忽略", en: "Ignored", count: counts.ignored },
+              { key: "all", zh: "全部", en: "All", count: counts.all },
             ] as const
           ).map((item) => {
             const active = filter === item.key;
@@ -283,7 +288,7 @@ export default function InboxView() {
                     : "text-muted-foreground hover:bg-muted hover:text-foreground"
                 }`}
               >
-                <span>{item.label}</span>
+                <span>{t(item.zh, item.en)}</span>
                 <span
                   className={`rounded-full px-1.5 py-0.2 font-mono text-xs ${
                     active ? "bg-white/20 text-white" : "bg-muted text-foreground"
