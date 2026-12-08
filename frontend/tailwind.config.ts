@@ -11,6 +11,7 @@ const config: Config = {
       colors: {
         background: token("background"),
         foreground: token("foreground"),
+        card: { DEFAULT: token("card"), foreground: token("card-foreground") },
         muted: { DEFAULT: token("muted"), foreground: token("muted-foreground") },
         border: token("border"),
         primary: { DEFAULT: token("primary"), foreground: token("primary-foreground") },

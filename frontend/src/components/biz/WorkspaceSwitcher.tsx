@@ -131,7 +131,7 @@ export function WorkspaceSwitcher() {
           <DropdownMenu.Content
             align="start"
             sideOffset={6}
-            className="z-50 w-72 rounded-lg border border-border bg-card p-1.5 text-card-foreground shadow-md"
+            className="z-[60] w-72 rounded-lg border border-border bg-card p-1.5 text-card-foreground shadow-lg"
           >
             <div className="flex items-center justify-between px-2.5 py-1.5 text-xs font-semibold text-muted-foreground">
               <span className="inline-flex items-center gap-1.5">
@@ -228,8 +228,8 @@ export function WorkspaceSwitcher() {
 
       <Dialog.Root open={createOpen} onOpenChange={setCreateOpen}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[92vw] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-md focus:outline-none">
+          <Dialog.Overlay className="fixed inset-0 z-[60] bg-slate-900/40 backdrop-blur-xs" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[60] w-[92vw] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-lg focus:outline-none">
             <div className="flex items-center justify-between border-b border-border pb-3">
               <Dialog.Title className="text-base font-bold">
                 {t("新建隔离工作区", "Create Workspace")}
