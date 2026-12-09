@@ -362,7 +362,7 @@ def build_humanizer_self_audit_11(
     ]
 
 
-def _run_l1_schema(draft: GeneratedDraft, plan: GenerationPlan) -> list[GateCheckDetail]:
+def _run_l1_schema(draft: GeneratedDraft, plan: GenerationPlan, *, lane: str = "dating_story") -> list[GateCheckDetail]:
     checks: list[GateCheckDetail] = []
 
     body_len = len(draft.body.strip())
@@ -385,15 +385,16 @@ def _run_l1_schema(draft: GeneratedDraft, plan: GenerationPlan) -> list[GateChec
         )
     )
 
-    angles_ok = len(draft.comment_angles) >= 3
-    checks.append(
-        GateCheckDetail(
-            rule_id="L1-ANGLES",
-            layer="L1",
-            passed=angles_ok,
-            message=f"评论切入角数量 {len(draft.comment_angles)}（要求 ≥ 3）",
+    if lane != "daily_life":
+        angles_ok = len(draft.comment_angles) >= 3
+        checks.append(
+            GateCheckDetail(
+                rule_id="L1-ANGLES",
+                layer="L1",
+                passed=angles_ok,
+                message=f"评论切入角数量 {len(draft.comment_angles)}（要求 ≥ 3）",
+            )
         )
-    )
 
     if plan.genre in {"chat-log", "profile-card"}:
         has_asset = bool(draft.asset_payload)
@@ -458,35 +459,61 @@ def _run_l2_rules(
     referenced_cases: dict[str, ReferenceCase],
     db: Session | None = None,
     market_pack: MarketPack | None = None,
+    lane: str = "dating_story",
 ) -> list[GateCheckDetail]:
     checks: list[GateCheckDetail] = []
     body = draft.body
     asset_text = _flatten_asset_text(draft.asset_payload)
     combined_text = f"{body}\n{asset_text}"
+    is_daily_life = lane == "daily_life"
 
-    # QG-1: 用途越界
-    qg1_errors: list[str] = []
-    skeleton_case = referenced_cases.get(plan.skeleton_case_id)
-    if skeleton_case is not None:
-        if skeleton_case.usage_scope == "辅助":
-            qg1_errors.append(f"辅助案例 {skeleton_case.case_id} 不得作为骨架")
-        if skeleton_case.valence == "负向" and plan.post_type == "PR贴":
-            qg1_errors.append(f"负向结构案例 {skeleton_case.case_id} 禁止生成 PR 贴")
-    for ref in draft.references:
-        if ref.role == "评论入口" and ref.slot not in {"评论入口", "骨架"}:
-            qg1_errors.append(f"评论入口元素 {ref.element_id} 用在了非结尾/非提问槽位 '{ref.slot}'")
-        if ref.case_id and ref.case_id in referenced_cases:
-            c = referenced_cases[ref.case_id]
-            if c.usage_scope == "辅助" and ref.slot == "骨架":
-                qg1_errors.append(f"辅助案例元素 {ref.element_id} 被当成骨架")
-    checks.append(
-        GateCheckDetail(
-            rule_id="QG-1",
-            layer="L2",
-            passed=len(qg1_errors) == 0,
-            message="用途范围与槽位合规" if not qg1_errors else "; ".join(qg1_errors),
+    # QG-1: 用途越界（日常生活通道不依赖案例骨架）
+    if not is_daily_life:
+        qg1_errors: list[str] = []
+        skeleton_case = referenced_cases.get(plan.skeleton_case_id)
+        if skeleton_case is not None:
+            if skeleton_case.usage_scope == "辅助":
+                qg1_errors.append(f"辅助案例 {skeleton_case.case_id} 不得作为骨架")
+            if skeleton_case.valence == "负向" and plan.post_type == "PR贴":
+                qg1_errors.append(f"负向结构案例 {skeleton_case.case_id} 禁止生成 PR 贴")
+        for ref in draft.references:
+            if ref.role == "评论入口" and ref.slot not in {"评论入口", "骨架"}:
+                qg1_errors.append(f"评论入口元素 {ref.element_id} 用在了非结尾/非提问槽位 '{ref.slot}'")
+            if ref.case_id and ref.case_id in referenced_cases:
+                c = referenced_cases[ref.case_id]
+                if c.usage_scope == "辅助" and ref.slot == "骨架":
+                    qg1_errors.append(f"辅助案例元素 {ref.element_id} 被当成骨架")
+        checks.append(
+            GateCheckDetail(
+                rule_id="QG-1",
+                layer="L2",
+                passed=len(qg1_errors) == 0,
+                message="用途范围与槽位合规" if not qg1_errors else "; ".join(qg1_errors),
+            )
         )
-    )
+    else:
+        # BRAND-0: 生活日常贴严格零品牌、零竞品、零交友软件名
+        brand0_hits: list[str] = []
+        forbidden_terms = [
+            "tinder", "hinge", "bumble", "okcupid", "coffee meets bagel", "feeld", "duet",
+            *(brand.forbidden_competitors or []),
+            *(brand.approved_aliases or []),
+        ]
+        if brand.name:
+            forbidden_terms.append(brand.name)
+        for term in dict.fromkeys(t.strip() for t in forbidden_terms if t and t.strip()):
+            if re.search(rf"\b{re.escape(term)}\b", combined_text, re.IGNORECASE):
+                brand0_hits.append(term)
+        checks.append(
+            GateCheckDetail(
+                rule_id="BRAND-0",
+                layer="L2",
+                passed=len(brand0_hits) == 0,
+                message="日常贴零品牌与零交友软件词检查通过"
+                if not brand0_hits
+                else f"日常贴禁止出现品牌或交友软件词: {', '.join(brand0_hits)}",
+            )
+        )
 
     # QG-2: 5-gram 照搬检测
     draft_ngrams = _extract_ngrams(_extract_words(combined_text), n=5) - NGRAM_WHITELIST
@@ -668,19 +695,31 @@ def run_quality_gate_pipeline(
     brand: Brand,
     persona: Persona,
     llm_provider: LLMProvider,
+    *,
+    allow_rewrite: bool = True,
+    lane: str = "dating_story",
 ) -> tuple[GeneratedDraft, GateReport]:
-    """Execute L1 -> L2 -> L3 (with auto-rewrite) -> L4 (QG-5 grounding) pipeline."""
+    """Execute L1 -> L2 -> L3 (optional auto-rewrite) -> L4 (QG-5 grounding for dating_story) pipeline.
 
-    all_case_ids = {plan.skeleton_case_id} | {e.case_id for e in plan.elements} | {
-        r.case_id for r in draft.references if r.case_id
-    }
-    referenced_cases = _load_referenced_cases(db, all_case_ids)
+    When `allow_rewrite=False` (human manual save), never mutates `draft.body`.
+    When `lane='daily_life'`, skips case-element QG-1/QG-5 and enforces BRAND-0 zero-brand rules.
+    """
+
+    all_case_ids = (
+        ({plan.skeleton_case_id} if plan.skeleton_case_id else set())
+        | {e.case_id for e in plan.elements}
+        | {r.case_id for r in draft.references if r.case_id}
+    )
+    referenced_cases = _load_referenced_cases(db, all_case_ids) if lane != "daily_life" else {}
 
     checks: list[GateCheckDetail] = []
     warnings: list[str] = []
 
-    # Duet-Threads-2026-11-25: Optional mandatory threads-humanizer pass on live LLM drafts
-    draft, humanizer_applied = llm_provider.humanize_draft(draft, plan, brand, persona)
+    # Optional mandatory threads-humanizer pass on AI drafts (NEVER run on human manual save)
+    if allow_rewrite:
+        draft, humanizer_applied = llm_provider.humanize_draft(draft, plan, brand, persona)
+    else:
+        humanizer_applied = False
 
     market_pack = db.get(MarketPack, brand.market) if brand.market else None
 
@@ -701,13 +740,15 @@ def run_quality_gate_pipeline(
         )
 
     # L1 Schema
-    l1_checks = _run_l1_schema(draft, plan)
+    l1_checks = _run_l1_schema(draft, plan, lane=lane)
     checks.extend(l1_checks)
     if any(not c.passed for c in l1_checks):
         return draft, _blocked_report("L1")
 
     # L2 Deterministic Rules
-    l2_checks = _run_l2_rules(draft, plan, brand, persona, referenced_cases, db=db, market_pack=market_pack)
+    l2_checks = _run_l2_rules(
+        draft, plan, brand, persona, referenced_cases, db=db, market_pack=market_pack, lane=lane
+    )
     checks.extend(l2_checks)
     if any(not c.passed for c in l2_checks):
         return draft, _blocked_report("L2")
@@ -749,12 +790,12 @@ def run_quality_gate_pipeline(
     score_100, ai_breakdown, flagged = detect_ai_flavor_11_items(draft.body, persona, market_pack)
     ai_score = round(score_100 / 100.0, 3)
     rewrite_attempts = 0
-    while ai_score > L3_AI_FLAVOR_THRESHOLD and rewrite_attempts < MAX_L3_REWRITE_ATTEMPTS:
+    while allow_rewrite and ai_score > L3_AI_FLAVOR_THRESHOLD and rewrite_attempts < MAX_L3_REWRITE_ATTEMPTS:
         rewrite_attempts += 1
         draft = llm_provider.rewrite_reduce_ai_flavor(draft, plan, brand, persona, flagged)
         # Re-verify L1 & L2 after rewrite to ensure skeleton/fit_point/constraints were not broken
-        re_l1 = _run_l1_schema(draft, plan)
-        re_l2 = _run_l2_rules(draft, plan, brand, persona, referenced_cases, db=db)
+        re_l1 = _run_l1_schema(draft, plan, lane=lane)
+        re_l2 = _run_l2_rules(draft, plan, brand, persona, referenced_cases, db=db, lane=lane)
         if any(not c.passed for c in re_l1):
             checks.extend(re_l1)
             return draft, GateReport(
@@ -803,27 +844,40 @@ def run_quality_gate_pipeline(
 
     # L4 Semantic Element Grounding (QG-5) + Brand Substitution Check (QC-4)
     brand_sub = evaluate_brand_substitution(draft, plan, brand)
-    grounding_map = llm_provider.verify_element_grounding(draft, plan)
-    kept_refs = []
-    removed_ids: list[str] = []
-    for ref in draft.references:
-        span = grounding_map.get(ref.element_id)
-        if span:
-            kept_refs.append(ref.model_copy(update={"grounded_span": span}))
-        else:
-            removed_ids.append(ref.element_id)
-            warnings.append(f"QG-5: 元素 {ref.element_id} 在成稿中无明确落点，已自动从 references 移除")
-
-    draft = draft.model_copy(update={"references": kept_refs})
-    l4_ok = len(kept_refs) > 0
-    checks.append(
-        GateCheckDetail(
-            rule_id="QG-5",
-            layer="L4",
-            passed=l4_ok,
-            message=f"保留 {len(kept_refs)} 个已落点元素，移除 {len(removed_ids)} 个无落点元素",
+    if lane == "daily_life":
+        kept_refs = list(draft.references)
+        removed_ids = []
+        l4_ok = True
+        checks.append(
+            GateCheckDetail(
+                rule_id="QG-5",
+                layer="L4",
+                passed=True,
+                message="生活日常通道不依赖案例骨架，跳过 QG-5 元素落点强校验",
+            )
         )
-    )
+    else:
+        grounding_map = llm_provider.verify_element_grounding(draft, plan)
+        kept_refs = []
+        removed_ids = []
+        for ref in draft.references:
+            span = grounding_map.get(ref.element_id)
+            if span:
+                kept_refs.append(ref.model_copy(update={"grounded_span": span}))
+            else:
+                removed_ids.append(ref.element_id)
+                warnings.append(f"QG-5: 元素 {ref.element_id} 在成稿中无明确落点，已自动从 references 移除")
+
+        draft = draft.model_copy(update={"references": kept_refs})
+        l4_ok = len(kept_refs) > 0
+        checks.append(
+            GateCheckDetail(
+                rule_id="QG-5",
+                layer="L4",
+                passed=l4_ok,
+                message=f"保留 {len(kept_refs)} 个已落点元素，移除 {len(removed_ids)} 个无落点元素",
+            )
+        )
     self_audit_11 = build_humanizer_self_audit_11(draft, plan, brand, persona, checks, ai_breakdown, brand_sub)
     if not l4_ok:
         return draft, GateReport(

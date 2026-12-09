@@ -81,6 +81,7 @@ export const NAV_GROUPS: NavGroup[] = [
     titleEn: "Production",
     items: [
       { href: "/studio", label: "创作", labelEn: "Studio", desc: "选题、组装参考元素与多版本对比生成", descEn: "Compose & compare multi-variants", icon: PenSquare, keywords: ["studio", "工作台", "生成", "创作"] },
+      { href: "/autopilot", label: "日常贴自动发", labelEn: "Daily Autopilot", desc: "独立日常贴模块：按人设与热点自动排产、防自相矛盾、人工可随时精修兜底", descEn: "Standalone daily-life autopilot with persona consistency, hot topics & human rescue", icon: Sparkles, keywords: ["autopilot", "daily", "日常", "日常贴", "热点", "自动发"] },
       { href: "/drafts", label: "稿件库", labelEn: "Drafts", desc: "全部候选稿件检索（待审 / 需修改 / 已通过 / 已打回）", descEn: "All candidate drafts & statuses", icon: FileStack, keywords: ["drafts", "稿件", "候选", "历史"] },
     ],
   },

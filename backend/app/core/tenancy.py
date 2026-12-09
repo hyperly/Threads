@@ -66,6 +66,7 @@ TENANT_PRIVATE_TABLES: tuple[str, ...] = (
     "user_sessions",
     "api_keys",
     "oauth_states",
+    "persona_facts",
 )
 
 TENANT_SHARED_OR_PRIVATE_TABLES: tuple[str, ...] = (
@@ -73,6 +74,7 @@ TENANT_SHARED_OR_PRIVATE_TABLES: tuple[str, ...] = (
     "case_elements",
     "insertion_language_samples",
     "prompt_templates",
+    "hot_topics",
 )
 
 TENANT_ONLY_TABLES: tuple[str, ...] = (

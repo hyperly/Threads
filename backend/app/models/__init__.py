@@ -1,5 +1,6 @@
 from app.models.account import Account, Persona
 from app.models.audit import AuditLog
+from app.models.autopilot import HotTopic, PersonaFact
 from app.models.billing import WorkspaceSubscription
 from app.models.brand import Brand, BrandVersion
 from app.models.candidate import Candidate
@@ -38,6 +39,7 @@ __all__ = [
     "DailyFollowerSnapshot",
     "DataDeletionRequest",
     "ElementFeedback",
+    "HotTopic",
     "InsertionLanguageSample",
     "Invitation",
     "MarketOverride",
@@ -49,6 +51,7 @@ __all__ = [
     "OutboxEvent",
     "PersistedGenerationPlan",
     "Persona",
+    "PersonaFact",
     "PlatformSetting",
     "PostComment",
     "PostMemory",

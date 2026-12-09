@@ -442,6 +442,7 @@ def execute_publish_task(
                     coordination.record_account_publish(account.id, now=now)
                     _record_usage_counts_cl19(db, cand, now, task=task)
                     from app.services.memory import record_post_memory
+                    from app.services.life_bible_and_facts import extract_and_record_facts_from_post
 
                     record_post_memory(
                         db,
@@ -453,6 +454,20 @@ def execute_publish_task(
                         body=cand.body,
                         commit=False,
                     )
+                    if cand.persona_id:
+                        from app.models.account import Persona as _Persona
+
+                        _persona = db.get(_Persona, cand.persona_id)
+                        if _persona is not None:
+                            extract_and_record_facts_from_post(
+                                db,
+                                persona=_persona,
+                                account_id=account.id,
+                                body=cand.body,
+                                source_type="published_post",
+                                source_ref_id=task.id,
+                                introduced_facts=list(cand.introduced_facts or []),
+                            )
                     db.add(
                         OutboxEvent(
                             tenant_id=task.tenant_id,
@@ -502,6 +517,7 @@ def execute_publish_task(
 
             _record_usage_counts_cl19(db, cand, now, task=task)
             from app.services.memory import record_post_memory
+            from app.services.life_bible_and_facts import extract_and_record_facts_from_post
 
             record_post_memory(
                 db,
@@ -513,6 +529,20 @@ def execute_publish_task(
                 body=cand.body,
                 commit=False,
             )
+            if cand.persona_id:
+                from app.models.account import Persona as _Persona
+
+                _persona = db.get(_Persona, cand.persona_id)
+                if _persona is not None:
+                    extract_and_record_facts_from_post(
+                        db,
+                        persona=_persona,
+                        account_id=account.id,
+                        body=cand.body,
+                        source_type="published_post",
+                        source_ref_id=task.id,
+                        introduced_facts=list(cand.introduced_facts or []),
+                    )
             db.add(
                 OutboxEvent(
                     tenant_id=task.tenant_id,

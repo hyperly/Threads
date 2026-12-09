@@ -40,6 +40,9 @@ class PublishTask(TenantScoped, Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     locked_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    slot_key: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    approval_state: Mapped[str] = mapped_column(String(24), nullable=False, default="APPROVED")  # AWAITING | APPROVED | AUTO_APPROVED
+    approval_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     __table_args__ = (

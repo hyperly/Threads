@@ -161,106 +161,29 @@ def recommend_publish_slot(
     min_gap_minutes: int = Query(default=120, ge=30, le=1440),
     db: Session = Depends(get_db),
 ) -> dict:
-    """P0-2: 按账号本地时区与每日时间窗随机推荐发布时间（默认每天 1 贴、19:00-21:00 随机落点）。"""
+    """P0-2: 按账号本地时区与每日时间窗随机推荐发布时间（默认每天 1 贴、19:00-21:00 随机落点），自动避开自动日常贴与已排期任务。"""
 
     account = db.get(Account, account_id)
     if account is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Account '{account_id}' not found")
 
-    tz_name = (account.timezone or "America/New_York").strip()
-    tz = _safe_zone(tz_name)
-    cfg = {**DEFAULT_SCHEDULE_CONFIG, **(account.schedule_config or {})}
-    posts_per_day = max(1, int(cfg.get("posts_per_day", 1)))
-    win_start_str = str(cfg.get("window_start", "19:00"))
-    win_end_str = str(cfg.get("window_end", "21:00"))
-    randomize = bool(cfg.get("randomize_in_window", True))
+    from app.services.scheduling import recommend_account_slot
 
-    win_start_t = _parse_hhmm(win_start_str, (19, 0))
-    win_end_t = _parse_hhmm(win_end_str, (21, 0))
-
-    now_utc = datetime.now(timezone.utc)
-    now_local = now_utc.astimezone(tz)
-    scan_start_date = target_date or now_local.date()
-
-    existing = list(
-        db.scalars(
-            select(PublishTask)
-            .where(
-                PublishTask.account_id == account_id,
-                PublishTask.status.in_(["SCHEDULED", "PUBLISHED"]),
-                PublishTask.scheduled_at >= now_utc - timedelta(days=2),
-            )
-            .order_by(PublishTask.scheduled_at.asc())
-        ).all()
+    rec = recommend_account_slot(
+        db,
+        account,
+        target_date=target_date,
+        min_gap_minutes=min_gap_minutes,
     )
-    existing_local = [
-        (
-            t.scheduled_at.replace(tzinfo=timezone.utc)
-            if t.scheduled_at.tzinfo is None
-            else t.scheduled_at.astimezone(timezone.utc)
-        ).astimezone(tz)
-        for t in existing
-    ]
-
-    chosen_local: datetime | None = None
-    for day_offset in range(14):
-        cand_date = scan_start_date + timedelta(days=day_offset)
-        day_tasks = [dt for dt in existing_local if dt.date() == cand_date]
-        if len(day_tasks) >= posts_per_day:
-            continue
-
-        win_start_dt = datetime.combine(cand_date, win_start_t, tzinfo=tz)
-        win_end_dt = datetime.combine(cand_date, win_end_t, tzinfo=tz)
-        if win_end_dt <= win_start_dt:
-            win_end_dt = win_start_dt + timedelta(hours=2)
-
-        if cand_date == now_local.date():
-            if now_local >= win_end_dt - timedelta(minutes=10):
-                continue
-            effective_start = max(win_start_dt, now_local + timedelta(minutes=10))
-        elif cand_date < now_local.date():
-            continue
-        else:
-            effective_start = win_start_dt
-
-        total_window_mins = max(1, int((win_end_dt - win_start_dt).total_seconds() // 60))
-        if posts_per_day > 1:
-            seg_len = max(1, total_window_mins // posts_per_day)
-            picked_seg: tuple[datetime, datetime] | None = None
-            for seg_idx in range(posts_per_day):
-                s_start = win_start_dt + timedelta(minutes=seg_idx * seg_len)
-                s_end = win_end_dt if seg_idx == posts_per_day - 1 else (s_start + timedelta(minutes=seg_len))
-                if s_end <= effective_start:
-                    continue
-                s_start = max(s_start, effective_start)
-                if not any(s_start <= dt <= s_end for dt in day_tasks):
-                    picked_seg = (s_start, s_end)
-                    break
-            seg_start, seg_end = picked_seg or (effective_start, win_end_dt)
-        else:
-            seg_start, seg_end = effective_start, win_end_dt
-
-        span_mins = max(0, int((seg_end - seg_start).total_seconds() // 60))
-        offset_mins = random.randint(1, span_mins) if (randomize and span_mins >= 1) else 0
-        chosen_local = (seg_start + timedelta(minutes=offset_mins)).replace(second=0, microsecond=0)
-        break
-
-    if chosen_local is None:
-        fallback_date = scan_start_date + timedelta(days=14)
-        offset_mins = random.randint(1, 59) if randomize else 0
-        chosen_local = datetime.combine(fallback_date, win_start_t, tzinfo=tz) + timedelta(minutes=offset_mins)
-
-    recommended_utc = chosen_local.astimezone(timezone.utc)
-    tz_abbr = chosen_local.tzname() or tz_name
     return {
-        "account_id": account_id,
-        "recommended_at": recommended_utc.isoformat(),
-        "local_display": f"{chosen_local.strftime('%Y-%m-%d %H:%M')} {tz_abbr}",
-        "timezone": tz_name,
-        "window_label": f"{win_start_str}–{win_end_str}",
-        "posts_per_day": posts_per_day,
-        "jitter_minutes": offset_mins,
-        "min_gap_minutes": min_gap_minutes,
+        "account_id": rec["account_id"],
+        "recommended_at": rec["recommended_at"],
+        "local_display": rec["local_display"],
+        "timezone": rec["timezone"],
+        "window_label": rec["window_label"],
+        "posts_per_day": rec["posts_per_day"],
+        "jitter_minutes": rec["jitter_minutes"],
+        "min_gap_minutes": rec["min_gap_minutes"],
     }
 
 

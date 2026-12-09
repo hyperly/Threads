@@ -38,14 +38,26 @@ export const CANDIDATE_STATUS: Record<string, StatusMeta> = {
   },
   APPROVED: { label: "已通过", labelEn: "Approved", tone: "success", icon: CheckCircle2 },
   REJECTED: { label: "已打回", labelEn: "Rejected", tone: "muted", icon: Undo2 },
+  DISCARDED: { label: "已删除", labelEn: "Discarded", tone: "muted", icon: Trash2 },
 };
 
 export const PUBLISH_STATUS: Record<string, StatusMeta> = {
+  AWAITING_APPROVAL: {
+    label: "待人工确认",
+    labelEn: "Awaiting Approval",
+    tone: "warning",
+    icon: Clock,
+    tooltip: "日常贴已生成并占好时间槽，可编辑/原样保存/确认排期或删除",
+    tooltipEn: "Daily post drafted for its slot; edit, save verbatim, confirm, or discard",
+  },
   SCHEDULED: { label: "已排期", labelEn: "Scheduled", tone: "info", icon: CalendarClock },
+  RETRY_WAIT: { label: "重试等待", labelEn: "Retry Wait", tone: "warning", icon: Clock },
   CREATING_CONTAINER: { label: "发布中", labelEn: "Publishing", tone: "info", icon: Loader2 },
   PUBLISHED: { label: "已发布", labelEn: "Published", tone: "success", icon: Send },
   FAILED: { label: "发布失败", labelEn: "Failed", tone: "danger", icon: XCircle },
   EXPIRED: { label: "已过期未发", labelEn: "Expired", tone: "warning", icon: Ban },
+  SKIPPED: { label: "超时跳过", labelEn: "Skipped", tone: "muted", icon: Ban },
+  CANCELED: { label: "已取消", labelEn: "Canceled", tone: "muted", icon: Trash2 },
   DELETED: { label: "已删帖", labelEn: "Deleted", tone: "muted", icon: Trash2 },
 };
 

@@ -46,6 +46,19 @@ class Candidate(TenantScoped, Base):
     brand_substitution_check: Mapped[dict | None] = mapped_column(JSONBCompat, nullable=True)
     review_status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING_REVIEW")
     rejection_reason: Mapped[dict | None] = mapped_column(JSONBCompat, nullable=True)
+    # Daily-life autopilot metadata (isolated from existing dating_story / STUDIO flow)
+    origin: Mapped[str] = mapped_column(String(24), nullable=False, default="STUDIO")  # STUDIO | AUTOPILOT
+    lane: Mapped[str] = mapped_column(String(24), nullable=False, default="dating_story")  # dating_story | daily_life
+    topic_source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    topic_label: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    hot_topic_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    risk_level: Mapped[str] = mapped_column(String(16), nullable=False, default="low")  # low | medium | high
+    risk_reasons: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
+    introduced_facts: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
+    human_edited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    slot_group_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    discard_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    discarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     __table_args__ = (

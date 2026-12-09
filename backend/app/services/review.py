@@ -314,8 +314,12 @@ def _rerun_qc_for_candidate(
     cand: Candidate,
     *,
     llm_provider=None,
+    allow_rewrite: bool = False,
 ) -> dict:
-    """Re-run full L1-L4 QC pipeline on an edited or regenerated Candidate."""
+    """Re-run L1-L4 QC pipeline on an edited or regenerated Candidate.
+
+    When `allow_rewrite=False` (human edit/save), preserves `cand.body` verbatim and never auto-rewrites.
+    """
     from app.models.brand import Brand
     from app.schemas.generation import GeneratedDraft, GenerationPlan, ReferenceAttribution
     from app.services.asset_renderer import AssetRenderer
@@ -326,13 +330,20 @@ def _rerun_qc_for_candidate(
     acc = db.get(Account, cand.account_id) if cand.account_id else None
     brand_id = (persona.brand_id if persona else None) or (acc.brand_id if acc else None)
     brand = db.get(Brand, brand_id) if brand_id else None
+    if brand is None:
+        brand = db.scalar(select(Brand).order_by(Brand.created_at.asc()))
     if brand is None or persona is None:
         return cand.gate_report or {}
 
+    lane = (cand.lane or "dating_story").strip()
     refs_raw = list(cand.references_data or [])
-    skeleton_cid = next((r.get("case_id") for r in refs_raw if r.get("slot") == "骨架" and r.get("case_id")), None)
-    if not skeleton_cid and refs_raw:
-        skeleton_cid = refs_raw[0].get("case_id") or "TH-DATING-005"
+    if lane == "daily_life":
+        skeleton_cid = ""
+    else:
+        skeleton_cid = next((r.get("case_id") for r in refs_raw if r.get("slot") == "骨架" and r.get("case_id")), None)
+        if not skeleton_cid and refs_raw:
+            skeleton_cid = refs_raw[0].get("case_id") or "TH-DATING-005"
+        skeleton_cid = skeleton_cid or "TH-DATING-005"
 
     plan = GenerationPlan(
         plan_id=f"recheck-{cand.id[:8]}",
@@ -341,8 +352,8 @@ def _rerun_qc_for_candidate(
         persona_key=persona.persona_key,
         account_id=cand.account_id,
         genre=cand.genre,  # type: ignore[arg-type]
-        topic="review-edit",
-        skeleton_case_id=skeleton_cid or "TH-DATING-005",
+        topic=cand.topic_label or "review-edit",
+        skeleton_case_id=skeleton_cid,
         skeleton_usage_scope="主体",
         skeleton_valence="正向",
         skeleton_insertion="允许",
@@ -368,13 +379,18 @@ def _rerun_qc_for_candidate(
     )
 
     provider = llm_provider or get_llm_provider()
-    final_draft, report = run_quality_gate_pipeline(db, draft, plan, brand, persona, provider)
-    cand.body = final_draft.body
+    original_body = cand.body
+    final_draft, report = run_quality_gate_pipeline(
+        db, draft, plan, brand, persona, provider, allow_rewrite=allow_rewrite, lane=lane
+    )
+    # Never overwrite human-edited text when allow_rewrite=False
+    cand.body = final_draft.body if allow_rewrite else original_body
     cand.references_data = [r.model_dump() for r in final_draft.references]
     cand.ai_flavor_score = report.ai_flavor_score
     cand.gate_report = report.model_dump()
     cand.brand_substitution_check = report.brand_substitution_check
-    cand.review_status = "PENDING_REVIEW" if report.passed else "GATE_BLOCKED"
+    if cand.review_status != "DISCARDED":
+        cand.review_status = "PENDING_REVIEW" if report.passed else "GATE_BLOCKED"
 
     if cand.genre in {"chat-log", "profile-card"} and cand.asset_payload:
         try:
@@ -410,10 +426,40 @@ def edit_candidate_content(
     )
     cand.version_history = history
     cand.body = body.strip()
+    cand.human_edited = True
     if asset_payload is not None:
         cand.asset_payload = asset_payload
 
-    _rerun_qc_for_candidate(db, cand)
+    # Preserve exact human text — run QC check only without AI rewriting
+    _rerun_qc_for_candidate(db, cand, allow_rewrite=False)
+    db.commit()
+    db.refresh(cand)
+    return cand
+
+
+def discard_candidate(db: Session, candidate_id: str, reason: str = "") -> Candidate:
+    """Discard a draft cleanly (non-rejection deletion for autopilot/daily-life or manual drafts)."""
+    cand = db.get(Candidate, candidate_id)
+    if cand is None:
+        raise KeyError(f"Candidate '{candidate_id}' not found")
+
+    cand.review_status = "DISCARDED"
+    cand.discard_reason = (reason or "人工删除草稿").strip()[:300]
+    cand.discarded_at = datetime.now(timezone.utc)
+
+    # Cancel any un-published tasks linked to this candidate
+    tasks = list(
+        db.scalars(
+            select(PublishTask).where(
+                PublishTask.candidate_id == cand.id,
+                PublishTask.status.in_(("AWAITING_APPROVAL", "SCHEDULED", "RETRY_WAIT", "FAILED")),
+            )
+        ).all()
+    )
+    for t in tasks:
+        t.status = "CANCELED"
+        t.error_message = f"草稿已删除：{cand.discard_reason}"
+
     db.commit()
     db.refresh(cand)
     return cand
@@ -467,7 +513,7 @@ def regenerate_candidate_content(
     if new_asset is not None:
         cand.asset_payload = new_asset
 
-    _rerun_qc_for_candidate(db, cand, llm_provider=provider)
+    _rerun_qc_for_candidate(db, cand, llm_provider=provider, allow_rewrite=True)
     db.commit()
     db.refresh(cand)
     return cand

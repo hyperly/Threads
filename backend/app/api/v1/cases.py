@@ -26,6 +26,11 @@ from app.schemas.case import (
 )
 from app.services.admission import admit_case, override_admit_case, run_cl1_checks
 from app.services.case_importer import import_cases_from_file
+from app.services.google_sheet_sync import (
+    get_case_sheet_sync_config,
+    save_case_sheet_sync_config,
+    sync_cases_from_google_sheet,
+)
 
 router = APIRouter(prefix="/cases", tags=["cases"])
 
@@ -351,6 +356,66 @@ def batch_import_cases(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="文件解析或导入失败，请检查文件格式与编码后重试",
         ) from exc
+
+
+class CaseGoogleSheetConfigRequest(BaseModel):
+    sheet_url: str = Field(default="", max_length=500)
+    auto_sync_enabled: bool = False
+    sync_interval_minutes: int = Field(default=360, ge=30, le=1440)
+
+
+class CaseGoogleSheetSyncRequest(BaseModel):
+    sheet_url: str | None = Field(default=None, max_length=500)
+    operator: str = Field(default="web-console", max_length=64)
+
+
+@router.get("/google-sheet/config")
+def get_google_sheet_sync_config_endpoint(
+    db: Session = Depends(get_db),
+    current_user: AuthUser = require_permissions("case:read"),
+) -> dict:
+    """查看当前工作区案例库 Google Sheet 同步配置与最近同步状态。"""
+    return get_case_sheet_sync_config(db, current_user.workspace_id)
+
+
+@router.put("/google-sheet/config")
+def update_google_sheet_sync_config_endpoint(
+    req: CaseGoogleSheetConfigRequest,
+    db: Session = Depends(get_db),
+    current_user: AuthUser = require_permissions("case:import"),
+) -> dict:
+    """配置案例库 Google Sheet 主库地址与定时只读同步策略（仅管理员可操作）。"""
+    try:
+        return save_case_sheet_sync_config(
+            db,
+            workspace_id=current_user.workspace_id,
+            sheet_url=req.sheet_url,
+            auto_sync_enabled=req.auto_sync_enabled,
+            sync_interval_minutes=req.sync_interval_minutes,
+            updated_by=resolve_actor_name(current_user, "admin"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.post("/google-sheet/sync", dependencies=[rate_limit("cases_gsheet_sync", max_requests=10, window_seconds=60)])
+def trigger_google_sheet_sync_endpoint(
+    req: CaseGoogleSheetSyncRequest | None = None,
+    db: Session = Depends(get_db),
+    current_user: AuthUser = require_permissions("case:import"),
+) -> dict:
+    """立即从 Google Sheet 主库执行一次单向只读增量同步（保留本地使用次数与历史引用记录，仅管理员可操作）。"""
+    try:
+        return sync_cases_from_google_sheet(
+            db,
+            workspace_id=current_user.workspace_id,
+            sheet_url=(req.sheet_url if req else None),
+            operator=resolve_actor_name(current_user, req.operator if req else "web-console"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
 @router.get("/{case_id}", response_model=ReferenceCaseOut)

@@ -9,18 +9,23 @@ import { TermHint } from "@/components/ui/tooltip";
 import {
   CL1CheckResult,
   CaseBatchImportResult,
+  CaseGoogleSheetConfig,
+  CaseGoogleSheetSyncSummary,
   CaseMaintenanceSummary,
   CaseUsagesResponse,
   ReferenceCaseItem,
   archiveCase,
   checkCaseCL1,
+  fetchCaseGoogleSheetConfig,
   fetchCaseMaintenanceSummary,
   fetchCaseUsages,
   fetchCasesPaged,
   importCasesFile,
   restoreCase,
   submitCase,
+  syncCasesFromGoogleSheet,
   updateCase,
+  updateCaseGoogleSheetConfig,
 } from "@/lib/api";
 import { errorMessage } from "@/lib/api/errors";
 import { TERMS } from "@/lib/dictionaries/terms";
@@ -77,6 +82,15 @@ export default function CasesWorkbenchPage() {
   const [debouncedQuery, setDebouncedQuery] = useState<string>("");
   const [maintenance, setMaintenance] = useState<CaseMaintenanceSummary | null>(null);
   const [showRetirementOnly, setShowRetirementOnly] = useState(false);
+
+  // Google Sheet one-way sync state
+  const [gsConfig, setGsConfig] = useState<CaseGoogleSheetConfig | null>(null);
+  const [gsUrlInput, setGsUrlInput] = useState("");
+  const [gsAutoSync, setGsAutoSync] = useState(false);
+  const [gsIntervalMin, setGsIntervalMin] = useState(360);
+  const [gsSaving, setGsSaving] = useState(false);
+  const [gsSyncing, setGsSyncing] = useState(false);
+  const [gsReport, setGsReport] = useState<CaseGoogleSheetSyncSummary | null>(null);
   const [statusFilter, setStatusFilter] = useState("ADMITTED");
   const [scopeFilter, setScopeFilter] = useState("");
   const casesScrollRef = useRef<HTMLDivElement | null>(null);
@@ -215,6 +229,68 @@ export default function CasesWorkbenchPage() {
   useEffect(() => {
     void loadCases();
   }, [loadCases]);
+
+  const loadGoogleSheetConfig = useCallback(async () => {
+    try {
+      const cfg = await fetchCaseGoogleSheetConfig();
+      setGsConfig(cfg);
+      setGsUrlInput(cfg.sheet_url || cfg.brand_sheet_url || "");
+      setGsAutoSync(Boolean(cfg.auto_sync_enabled));
+      setGsIntervalMin(cfg.sync_interval_minutes || 360);
+      if (cfg.last_sync_summary) {
+        setGsReport(cfg.last_sync_summary);
+      }
+    } catch {
+      // Non-fatal if user lacks access or config is empty
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadGoogleSheetConfig();
+  }, [loadGoogleSheetConfig]);
+
+  const handleSaveGoogleSheetConfig = async () => {
+    setGsSaving(true);
+    try {
+      const saved = await updateCaseGoogleSheetConfig({
+        sheet_url: gsUrlInput.trim(),
+        auto_sync_enabled: gsAutoSync,
+        sync_interval_minutes: gsIntervalMin,
+      });
+      setGsConfig(saved);
+      setGsUrlInput(saved.sheet_url || "");
+      toast.success("Google Sheet 同步配置已保存（并已同步更新品牌主库地址）");
+    } catch (err) {
+      toast.error(`保存同步配置失败：${errorMessage(err)}`);
+    } finally {
+      setGsSaving(false);
+    }
+  };
+
+  const handleTriggerGoogleSheetSync = async () => {
+    if (!gsUrlInput.trim()) {
+      toast.error("请先填写 Google Sheet 主库链接");
+      return;
+    }
+    setGsSyncing(true);
+    try {
+      const rep = await syncCasesFromGoogleSheet({
+        sheet_url: gsUrlInput.trim(),
+        operator: "web-console",
+      });
+      setGsReport(rep);
+      toast.success(
+        `Google Sheet 同步完成：新增 ${rep.created} 条，更新 ${rep.updated} 条，跳过 ${rep.skipped} 条` +
+          (rep.insertion_samples_synced ? `，植入语料 ${rep.insertion_samples_synced} 条` : ""),
+      );
+      await Promise.all([loadCases(), loadGoogleSheetConfig()]);
+    } catch (err) {
+      toast.error(`Google Sheet 同步失败：${errorMessage(err)}`);
+      await loadGoogleSheetConfig();
+    } finally {
+      setGsSyncing(false);
+    }
+  };
 
   const handleRunCL1 = async () => {
     setLoading(true);
@@ -522,6 +598,114 @@ export default function CasesWorkbenchPage() {
             {importReport.errors.length > 0 && (
               <ul className="mt-1.5 list-disc pl-4 text-rose-700">
                 {importReport.errors.map((errText, idx) => (
+                  <li key={idx}>{errText}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Google Sheet One-Way Read-Only Sync Panel */}
+      <section className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 text-xs shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex flex-wrap items-center gap-2 font-bold text-emerald-950">
+              <span>Google Sheet 主库同步（单向只读 · 增量更新）</span>
+              {gsConfig?.last_sync_status === "success" && (
+                <span className="rounded bg-emerald-200/80 px-2 py-0.5 text-[11px] font-semibold text-emerald-900">
+                  上次同步成功
+                </span>
+              )}
+              {gsConfig?.last_sync_status === "error" && (
+                <span className="rounded bg-rose-200 px-2 py-0.5 text-[11px] font-semibold text-rose-900">
+                  上次同步失败
+                </span>
+              )}
+              {(!gsConfig || gsConfig.last_sync_status === "idle") && (
+                <span className="rounded bg-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                  尚未同步
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-[11px] text-emerald-900/80">
+              自动兼容 5 页签主库（Sheet1 卡片 + CASE MANAGEMENT + 原帖存档 + 植入语料）及普通平面表格；不回写原表，保留本地引用次数与历史归因。
+            </p>
+          </div>
+          {gsConfig?.last_sync_at && (
+            <span className="font-mono text-[11px] text-emerald-900/75">
+              最近同步：{new Date(gsConfig.last_sync_at).toLocaleString()}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            value={gsUrlInput}
+            onChange={(e) => setGsUrlInput(e.target.value)}
+            placeholder="粘贴 Google Sheet 链接（https://docs.google.com/spreadsheets/d/.../edit），表格需设为「知道链接的任何人可查看」"
+            className="h-9 min-w-[280px] flex-1 rounded-lg border border-emerald-300 bg-white px-3 font-mono text-xs text-slate-800"
+          />
+          <label className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2.5 py-2 text-[11px] font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={gsAutoSync}
+              onChange={(e) => setGsAutoSync(e.target.checked)}
+            />
+            定时自动同步
+          </label>
+          <select
+            value={gsIntervalMin}
+            onChange={(e) => setGsIntervalMin(Number(e.target.value))}
+            disabled={!gsAutoSync}
+            className="h-9 rounded-lg border border-emerald-200 bg-white px-2 text-xs text-slate-700 disabled:opacity-50"
+          >
+            <option value={60}>每 1 小时</option>
+            <option value={360}>每 6 小时</option>
+            <option value={720}>每 12 小时</option>
+            <option value={1440}>每 24 小时</option>
+          </select>
+          <button
+            type="button"
+            disabled={gsSaving || gsSyncing}
+            onClick={() => void handleSaveGoogleSheetConfig()}
+            className="h-9 rounded-lg border border-emerald-400 bg-white px-3 text-xs font-semibold text-emerald-900 hover:bg-emerald-50 disabled:opacity-50"
+          >
+            {gsSaving ? "保存中…" : "保存配置"}
+          </button>
+          <button
+            type="button"
+            disabled={gsSyncing || gsSaving}
+            onClick={() => void handleTriggerGoogleSheetSync()}
+            className="h-9 rounded-lg bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+          >
+            {gsSyncing ? "同步中…" : "一键从 Google Sheet 同步"}
+          </button>
+        </div>
+
+        {gsConfig?.last_sync_status === "error" && gsConfig.last_sync_error && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
+            同步报错：{gsConfig.last_sync_error}
+          </div>
+        )}
+
+        {gsReport && (
+          <div className="rounded-xl border border-emerald-200 bg-white p-3 text-[11px] text-slate-700">
+            <div className="flex flex-wrap gap-4 font-medium">
+              <span>
+                识别结构：{gsReport.format_detected === "duet_5tab_master" ? "5 页签标准主库" : "平面表格"}
+              </span>
+              <span>读取案例：{gsReport.total_rows}</span>
+              <span className="text-emerald-700">新增：{gsReport.created}</span>
+              <span className="text-indigo-700">更新：{gsReport.updated}</span>
+              <span className="text-amber-700">跳过：{gsReport.skipped}</span>
+              {gsReport.insertion_samples_synced > 0 && (
+                <span className="text-purple-700">植入语料同步：{gsReport.insertion_samples_synced}</span>
+              )}
+            </div>
+            {gsReport.errors && gsReport.errors.length > 0 && (
+              <ul className="mt-1.5 list-disc pl-4 text-rose-700">
+                {gsReport.errors.map((errText, idx) => (
                   <li key={idx}>{errText}</li>
                 ))}
               </ul>

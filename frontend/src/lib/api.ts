@@ -2386,3 +2386,508 @@ export async function fetchPlatformMetrics(creds: PlatformAdminCreds): Promise<s
   }
   return res.text();
 }
+
+// ============================================================================
+// AI Daily-Life Autopilot, Persona Life Bible, Fact Ledger & Hot Topics Radar
+// ============================================================================
+
+export type AutopilotMode = "off" | "review_required" | "auto_unless_vetoed";
+
+export interface AutopilotConfig {
+  enabled_days?: string[];
+  posts_per_day?: number;
+  max_hot_topic_ratio?: number;
+  lead_hours?: number;
+  approval_buffer_minutes?: number;
+  allow_hot_topics?: boolean;
+  hot_topic_requires_approval?: boolean;
+  auto_publish_max_risk?: "low" | "medium";
+  language?: string;
+}
+
+export interface AutopilotAccountItem {
+  id: string;
+  handle: string;
+  display_name: string;
+  status: string;
+  timezone: string;
+  schedule_config: Record<string, unknown>;
+  autopilot_mode: AutopilotMode;
+  autopilot_config: AutopilotConfig;
+  persona_id: string | null;
+  persona_name: string | null;
+  persona_bound: boolean;
+  has_life_bible: boolean;
+}
+
+export interface AutopilotBackupItem {
+  id: string;
+  body: string;
+  topic_source: string | null;
+  topic_label: string | null;
+  risk_level: string;
+  ai_flavor_score: number | null;
+}
+
+export interface AutopilotCandidateDetail {
+  id: string;
+  body: string;
+  char_count: number;
+  origin: string;
+  lane: string;
+  topic_source: string | null;
+  topic_label: string | null;
+  hot_topic_id: string | null;
+  risk_level: "low" | "medium" | "high" | string;
+  risk_reasons: string[];
+  introduced_facts: Array<{
+    category?: string;
+    fact_key?: string;
+    statement?: string;
+    durability?: string;
+  }>;
+  human_edited: boolean;
+  review_status: string;
+  ai_flavor_score: number | null;
+  gate_report: {
+    passed?: boolean;
+    blocked_layer?: string | null;
+    ai_flavor_score?: number;
+    ai_flavor_score_100?: number;
+    checks?: Array<{
+      rule_id: string;
+      layer?: string;
+      passed: boolean;
+      message: string;
+    }>;
+    consistency?: {
+      passed: boolean;
+      risk_level: string;
+      risk_reasons: string[];
+      checks: Array<{
+        rule_id: string;
+        passed: boolean;
+        severity: "high" | "medium" | "ok" | string;
+        message: string;
+      }>;
+    };
+    weather?: {
+      summary?: string;
+      [key: string]: unknown;
+    } | null;
+  } | null;
+  comment_angles: string[];
+  created_at: string | null;
+}
+
+export interface AutopilotQueueItem {
+  task_id: string;
+  account_id: string;
+  account_handle: string;
+  account_display_name: string;
+  account_timezone: string;
+  account_autopilot_mode: AutopilotMode;
+  persona_id: string | null;
+  persona_name: string;
+  persona_key: string;
+  status: string;
+  approval_state: string | null;
+  scheduled_at: string | null;
+  local_time_display: string;
+  approval_deadline_at: string | null;
+  latest_publish_at: string | null;
+  threads_post_id: string | null;
+  error_message: string | null;
+  candidate: AutopilotCandidateDetail | null;
+  backups: AutopilotBackupItem[];
+}
+
+export interface AutopilotQueueResponse {
+  total: number;
+  awaiting_count: number;
+  scheduled_count: number;
+  published_count: number;
+  items: AutopilotQueueItem[];
+}
+
+export interface PersonaLifeBible {
+  canon?:
+    | Array<{ key: string; category?: string; value: string; locked?: boolean }>
+    | Record<string, unknown>;
+  pillars?: Array<{
+    key?: string;
+    label: string;
+    weight?: number;
+    angle_hints?: string[];
+  }>;
+  routine?: {
+    weekday?: string;
+    weekend?: string;
+  };
+  opinions?: string[];
+  voice?: {
+    casing?: string;
+    signature_phrases?: Array<{ text: string; max_per_5_posts?: number } | string>;
+    banned_words?: string[];
+  };
+  arcs?: Array<{ key?: string; title: string; min_gap_days?: number }>;
+  invent_policy?: {
+    allowed?: string[];
+    needs_approval?: string[];
+  };
+  [key: string]: unknown;
+}
+
+export interface PersonaFactItem {
+  id: string;
+  persona_id: string;
+  account_id: string | null;
+  category: string;
+  fact_key: string | null;
+  statement: string;
+  durability: "permanent" | "long_term" | "temporary" | "one_off" | string;
+  source_type: string;
+  source_ref_id: string | null;
+  status: "active" | "superseded" | "retracted" | string;
+  locked: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HotTopicItem {
+  id: string;
+  market: string;
+  source: string;
+  title: string;
+  summary: string;
+  source_url: string | null;
+  category: string;
+  safety_level: "safe" | "caution" | "blocked" | string;
+  status: "active" | "approved" | "blocked" | "expired" | string;
+  first_seen_at: string;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export function fetchAutopilotAccounts(): Promise<AutopilotAccountItem[]> {
+  return apiFetch<AutopilotAccountItem[]>("/api/v1/autopilot/accounts");
+}
+
+export function updateAccountAutopilot(
+  accountId: string,
+  payload: { autopilot_mode: AutopilotMode; autopilot_config?: AutopilotConfig },
+): Promise<{ id: string; handle: string; autopilot_mode: AutopilotMode; autopilot_config: AutopilotConfig }> {
+  return apiFetch(`/api/v1/accounts/${accountId}/autopilot`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function pauseAccountAutopilot(accountId: string): Promise<{ id: string; autopilot_mode: string }> {
+  return apiFetch(`/api/v1/accounts/${accountId}/autopilot/pause`, { method: "POST" });
+}
+
+export function fetchAutopilotQueue(params?: {
+  account_id?: string;
+  days?: number;
+  include_history?: boolean;
+}): Promise<AutopilotQueueResponse> {
+  const qs = new URLSearchParams();
+  if (params?.account_id) qs.set("account_id", params.account_id);
+  if (params?.days !== undefined) qs.set("days", String(params.days));
+  if (params?.include_history !== undefined) qs.set("include_history", String(params.include_history));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiFetch<AutopilotQueueResponse>(`/api/v1/autopilot/queue${suffix}`);
+}
+
+export function runAutopilotGenerate(payload: {
+  account_id: string;
+  target_date?: string;
+  hot_topic_id?: string;
+  custom_topic?: string;
+}): Promise<AutopilotQueueItem> {
+  return apiFetch<AutopilotQueueItem>("/api/v1/autopilot/run", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function triggerAutopilotTick(): Promise<Record<string, number>> {
+  return apiFetch<Record<string, number>>("/api/v1/autopilot/tick", { method: "POST" });
+}
+
+export function saveCandidateDraftVerbatim(
+  candidateId: string,
+  body: string,
+  editNote = "人工精修保存",
+): Promise<AutopilotQueueItem> {
+  return apiFetch<AutopilotQueueItem>(`/api/v1/candidates/${candidateId}/draft`, {
+    method: "PATCH",
+    body: JSON.stringify({ body, edit_note: editNote }),
+  });
+}
+
+export function confirmDailyCandidate(
+  candidateId: string,
+  payload: { body?: string; accept_setting_changes?: boolean; scheduled_at?: string } = {},
+): Promise<AutopilotQueueItem> {
+  return apiFetch<AutopilotQueueItem>(`/api/v1/candidates/${candidateId}/confirm`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function discardDailyCandidate(
+  candidateId: string,
+  payload: { reason?: string; replace_slot?: boolean } = {},
+): Promise<{ discarded: boolean; replaced: boolean; candidate_id?: string; item?: AutopilotQueueItem | null }> {
+  return apiFetch(`/api/v1/candidates/${candidateId}/discard`, {
+    method: "POST",
+    body: JSON.stringify({ reason: "人工删除草稿", replace_slot: false, ...payload }),
+  });
+}
+
+export function swapDailyCandidateBackup(candidateId: string): Promise<AutopilotQueueItem> {
+  return apiFetch<AutopilotQueueItem>(`/api/v1/candidates/${candidateId}/swap`, { method: "POST" });
+}
+
+export function rewriteDailyCandidateTopic(
+  candidateId: string,
+  payload: { hot_topic_id?: string; custom_topic?: string } = {},
+): Promise<AutopilotQueueItem> {
+  return apiFetch<AutopilotQueueItem>(`/api/v1/candidates/${candidateId}/rewrite-topic`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchPersonaLifeBible(personaId: string): Promise<{
+  persona_id: string;
+  persona_key: string;
+  name: string;
+  version: number;
+  life_bible: PersonaLifeBible;
+}> {
+  return apiFetch(`/api/v1/personas/${personaId}/life-bible`);
+}
+
+export function draftPersonaLifeBible(personaId: string): Promise<{
+  persona_id: string;
+  life_bible: PersonaLifeBible;
+}> {
+  return apiFetch(`/api/v1/personas/${personaId}/life-bible/draft`, { method: "POST" });
+}
+
+export function updatePersonaLifeBible(
+  personaId: string,
+  lifeBible: PersonaLifeBible,
+  syncCanonFacts = true,
+): Promise<{ persona_id: string; version: number; synced_facts: number; life_bible: PersonaLifeBible }> {
+  return apiFetch(`/api/v1/personas/${personaId}/life-bible`, {
+    method: "PUT",
+    body: JSON.stringify({ life_bible: lifeBible, sync_canon_facts: syncCanonFacts }),
+  });
+}
+
+export function fetchPersonaFacts(personaId: string): Promise<PersonaFactItem[]> {
+  return apiFetch<PersonaFactItem[]>(`/api/v1/personas/${personaId}/facts`);
+}
+
+export function createPersonaFact(
+  personaId: string,
+  payload: {
+    category?: string;
+    fact_key?: string | null;
+    statement: string;
+    durability?: "permanent" | "long_term" | "temporary" | "one_off";
+    locked?: boolean;
+  },
+): Promise<PersonaFactItem> {
+  return apiFetch<PersonaFactItem>(`/api/v1/personas/${personaId}/facts`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updatePersonaFact(
+  personaId: string,
+  factId: string,
+  payload: {
+    statement?: string;
+    category?: string;
+    durability?: "permanent" | "long_term" | "temporary" | "one_off";
+    status?: "active" | "superseded" | "retracted";
+    locked?: boolean;
+  },
+): Promise<PersonaFactItem> {
+  return apiFetch<PersonaFactItem>(`/api/v1/personas/${personaId}/facts/${factId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function retractPersonaFact(personaId: string, factId: string): Promise<{ retracted: boolean; id: string }> {
+  return apiFetch(`/api/v1/personas/${personaId}/facts/${factId}`, { method: "DELETE" });
+}
+
+export function fetchHotTopics(params?: {
+  market?: string;
+  include_blocked?: boolean;
+  limit?: number;
+}): Promise<HotTopicItem[]> {
+  const qs = new URLSearchParams();
+  if (params?.market) qs.set("market", params.market);
+  if (params?.include_blocked !== undefined) qs.set("include_blocked", String(params.include_blocked));
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiFetch<HotTopicItem[]>(`/api/v1/hot-topics${suffix}`);
+}
+
+export interface BuiltinHotTopicSource {
+  key: string;
+  name: string;
+  url_template: string;
+  description: string;
+}
+
+export interface CustomRssFeedItem {
+  id?: string;
+  name: string;
+  url: string;
+  market: string;
+  enabled: boolean;
+}
+
+export interface HotTopicSourcesConfig {
+  google_trends_enabled: boolean;
+  wikimedia_enabled: boolean;
+  demo_fallback_enabled: boolean;
+  custom_rss_feeds: CustomRssFeedItem[];
+  builtin_sources: BuiltinHotTopicSource[];
+  updated_by: string | null;
+  updated_at: string | null;
+}
+
+export interface HotTopicOcrResult {
+  engine: string;
+  raw_text: string;
+  lines: string[];
+  suggested_title: string;
+  suggested_summary: string;
+  safety_level: "safe" | "caution" | "blocked" | string;
+  category: string;
+}
+
+export function fetchHotTopicSources(): Promise<HotTopicSourcesConfig> {
+  return apiFetch<HotTopicSourcesConfig>("/api/v1/hot-topics/sources");
+}
+
+export function updateHotTopicSources(payload: {
+  google_trends_enabled: boolean;
+  wikimedia_enabled: boolean;
+  demo_fallback_enabled: boolean;
+  custom_rss_feeds: CustomRssFeedItem[];
+}): Promise<HotTopicSourcesConfig> {
+  return apiFetch<HotTopicSourcesConfig>("/api/v1/hot-topics/sources", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function ocrHotTopicImage(payload: {
+  image_base64: string;
+  filename?: string;
+  language?: string;
+}): Promise<HotTopicOcrResult> {
+  return apiFetch<HotTopicOcrResult>("/api/v1/hot-topics/ocr", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function refreshHotTopics(market = "US"): Promise<{
+  market: string;
+  sources_used: string[];
+  added_active: number;
+  added_blocked: number;
+  inserted: number;
+  skipped: number;
+  expired: number;
+}> {
+  return apiFetch(`/api/v1/hot-topics/refresh?market=${encodeURIComponent(market)}`, { method: "POST" });
+}
+
+export function createManualHotTopic(payload: {
+  title: string;
+  summary?: string;
+  market?: string;
+  source_url?: string | null;
+  ttl_hours?: number;
+}): Promise<HotTopicItem> {
+  return apiFetch<HotTopicItem>("/api/v1/hot-topics", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateHotTopicStatus(
+  topicId: string,
+  status: "active" | "approved" | "blocked" | "expired",
+): Promise<HotTopicItem> {
+  return apiFetch<HotTopicItem>(`/api/v1/hot-topics/${topicId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status }),
+  });
+}
+
+// --- Case Library Google Sheet One-Way Sync ---
+export interface CaseGoogleSheetSyncSummary {
+  format_detected: "duet_5tab_master" | "flat_table" | string;
+  sheet_tabs: string[];
+  total_rows: number;
+  created: number;
+  updated: number;
+  skipped: number;
+  insertion_samples_synced: number;
+  errors: string[];
+  sample_case_ids: string[];
+  sheet_url?: string;
+  synced_at?: string;
+}
+
+export interface CaseGoogleSheetConfig {
+  sheet_url: string;
+  brand_sheet_url: string;
+  auto_sync_enabled: boolean;
+  sync_interval_minutes: number;
+  last_sync_at: string | null;
+  last_sync_status: "idle" | "success" | "error" | string;
+  last_sync_summary: CaseGoogleSheetSyncSummary | null;
+  last_sync_error: string | null;
+  updated_by: string | null;
+}
+
+export function fetchCaseGoogleSheetConfig(): Promise<CaseGoogleSheetConfig> {
+  return apiFetch<CaseGoogleSheetConfig>("/api/v1/cases/google-sheet/config");
+}
+
+export function updateCaseGoogleSheetConfig(payload: {
+  sheet_url: string;
+  auto_sync_enabled: boolean;
+  sync_interval_minutes: number;
+}): Promise<CaseGoogleSheetConfig> {
+  return apiFetch<CaseGoogleSheetConfig>("/api/v1/cases/google-sheet/config", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function syncCasesFromGoogleSheet(payload: {
+  sheet_url?: string;
+  operator?: string;
+} = {}): Promise<CaseGoogleSheetSyncSummary> {
+  return apiFetch<CaseGoogleSheetSyncSummary>("/api/v1/cases/google-sheet/sync", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}

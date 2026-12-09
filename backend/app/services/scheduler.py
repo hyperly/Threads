@@ -209,6 +209,40 @@ def run_due_insights_collection(
         return {"collected": 0, "failed": 1}
 
 
+def run_daily_autopilot_job(
+    db: Session,
+    *,
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """Run independent daily-life autopilot generation & approval-deadline finalization."""
+
+    now = now or datetime.now(timezone.utc)
+    try:
+        from app.services.daily_autopilot import run_autopilot_tick
+
+        return run_autopilot_tick(db, now=now)
+    except Exception as exc:
+        logger.warning("Daily autopilot tick failed: %s", sanitize_error_message(str(exc)))
+        return {"checked": 0, "generated": 0, "auto_approved": 0, "skipped_timeout": 0, "failed": 1}
+
+
+def run_case_sheet_sync_job(
+    db: Session,
+    *,
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """Run periodic one-way Google Sheet case library sync for enabled workspaces."""
+
+    now = now or datetime.now(timezone.utc)
+    try:
+        from app.services.google_sheet_sync import run_due_case_sheet_sync
+
+        return run_due_case_sheet_sync(db, now=now)
+    except Exception as exc:
+        logger.warning("Case sheet sync tick failed: %s", sanitize_error_message(str(exc)))
+        return {"checked": 0, "synced": 0, "failed": 1}
+
+
 def run_scheduler_tick(
     db: Session,
     *,
@@ -216,7 +250,7 @@ def run_scheduler_tick(
     dry_run: bool | None = None,
     enqueue_only: bool = False,
 ) -> dict[str, Any]:
-    """Run one leader-elected, idempotent scheduler cycle across all 4 periodic jobs."""
+    """Run one leader-elected, idempotent scheduler cycle across all periodic jobs."""
 
     now = now or datetime.now(timezone.utc)
     with coordination.try_scheduler_leader_lock(db) as is_leader:
@@ -226,6 +260,8 @@ def run_scheduler_tick(
             "ran_at": now.isoformat(),
             "leader": True,
             "token_refresh": run_auto_token_refresh(db, now=now, dry_run=dry_run),
+            "autopilot": run_daily_autopilot_job(db, now=now),
+            "case_sheet_sync": run_case_sheet_sync_job(db, now=now),
             "publish": (
                 enqueue_due_publish_tasks(db, now=now, dry_run=dry_run)
                 if enqueue_only

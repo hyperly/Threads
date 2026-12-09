@@ -7,6 +7,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { toast } from "sonner";
 import {
   Ban,
+  BookOpen,
   Edit3,
   MessageCircle,
   PenSquare,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 
 import { ConfirmDialog } from "@/components/biz/ConfirmDialog";
+import { PersonaLifeBibleDrawer } from "@/components/biz/PersonaLifeBibleDrawer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -85,6 +87,7 @@ export default function PersonasView() {
   const { t } = useLocale();
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<PersonaItem | null>(null);
+  const [lifeBiblePersona, setLifeBiblePersona] = useState<PersonaItem | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<PersonaItem | null>(null);
   const [saving, setSaving] = useState(false);
   const [previewSampleIdx, setPreviewSampleIdx] = useState<Record<string, number>>({});
@@ -419,7 +422,16 @@ export default function PersonasView() {
                     {showPreview ? "再试写一句" : "试写一句"}
                   </Button>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setLifeBiblePersona(p)}
+                      title="配置日常贴生活设定与事实账本"
+                    >
+                      <BookOpen className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                      生活设定 & 账本
+                    </Button>
                     <Button variant="outline" size="sm" asChild>
                       <Link href="/studio">
                         <PenSquare className="h-3.5 w-3.5" aria-hidden="true" />
@@ -607,6 +619,14 @@ export default function PersonasView() {
         confirmLabel="确认删除"
         tone="danger"
         onConfirm={() => void handleConfirmDelete()}
+      />
+
+      <PersonaLifeBibleDrawer
+        persona={lifeBiblePersona}
+        open={Boolean(lifeBiblePersona)}
+        onOpenChange={(open) => {
+          if (!open) setLifeBiblePersona(null);
+        }}
       />
     </main>
   );

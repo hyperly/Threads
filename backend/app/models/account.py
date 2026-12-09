@@ -24,9 +24,23 @@ DEFAULT_SCHEDULE_CONFIG: dict = {
     "randomize_in_window": True,
 }
 
+DEFAULT_AUTOPILOT_CONFIG: dict = {
+    "posts_per_day": 1,
+    "advance_hours": 18,
+    "deadline_minutes_before": 30,
+    "allow_hot_topics": True,
+    "hot_topic_requires_confirm": True,
+    "backup_count": 1,
+    "weekly_rest_days": 0,
+}
+
 
 def default_schedule_config() -> dict:
     return dict(DEFAULT_SCHEDULE_CONFIG)
+
+
+def default_autopilot_config() -> dict:
+    return dict(DEFAULT_AUTOPILOT_CONFIG)
 
 
 class Account(TenantScoped, Base):
@@ -44,6 +58,8 @@ class Account(TenantScoped, Base):
     tester_invite_status: Mapped[str] = mapped_column(String(32), nullable=False, default="已接受")  # 未邀请 | 已邀请 | 已接受
     timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="America/New_York")
     schedule_config: Mapped[dict] = mapped_column(JSONBCompat, nullable=False, default=default_schedule_config)
+    autopilot_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="off")  # off | review_required | auto_unless_vetoed
+    autopilot_config: Mapped[dict] = mapped_column(JSONBCompat, nullable=False, default=default_autopilot_config)
     brand_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_permission_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -88,6 +104,7 @@ class Persona(TenantScoped, Base):
     must_avoid_topics: Mapped[list] = mapped_column(JSONBCompat, nullable=False, default=list)
     pr_ratio_cap: Mapped[float] = mapped_column(Float, nullable=False, default=0.20)
     publish_policy: Mapped[dict] = mapped_column(JSONBCompat, nullable=False, default=dict)
+    life_bible: Mapped[dict] = mapped_column(JSONBCompat, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
